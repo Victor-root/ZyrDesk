@@ -7,26 +7,19 @@ Ce document est la feuille de route d'une session Claude Code qui tourne dans un
 **Les machines.** Deux PC qui ne contiennent rien de personnel, branchés par câble au même réseau, sous Windows 11, avec une GTX 1050 Ti chacun : **PC A**, un i3-14100, et **PC B**, un i5-7600 (que Microsoft ne prend pas officiellement en charge : sur lui, aucune grosse mise à jour de Windows pendant une campagne). Une adresse fixe pour chacun, réservée dans la box. Une image du disque faite avant.
 
 1. **L'écran** : un adaptateur HDMI « écran fantôme » sur la sortie de la GTX. S'il y en a d'autres, un sur la sortie de la carte mère, avec la puce Intel activée dans le BIOS : elle s'essaie alors aussi.
-2. **Le conteneur** : Debian 13, non privilégié, 4 cœurs, 8 Go, 60 Go, et rien d'autre dedans. En root :
+2. **Le conteneur** : celui où Claude Code tourne déjà. Rien à y installer d'avance ni à y changer.
+3. **ZyrDesk** sur les deux PC, depuis les [Releases](https://github.com/Victor-root/ZyrDesk/releases), et un compte ZyrDesk réservé aux essais, le même sur les deux.
+4. **La session Windows ouverte toute seule** au démarrage, avec [Autologon](https://learn.microsoft.com/sysinternals/downloads/autologon), l'outil de Microsoft.
+5. **Lancer Claude** dans un clone de ZyrDesk, sur `develop`, avec ce premier message : « Suis docs/testing/DEUX-PC.md. PC A : son adresse. PC B : son adresse. »
+6. Claude lance `perf/two-pcs/prepare-lxc.sh`, qui n'ajoute que les outils manquants et une clé SSH à part (`~/.ssh/zyrdesk-bench`), et donne une ligne à coller sur chaque PC, dans PowerShell ouvert en administrateur. Lui rendre le nom et l'adresse que chaque PC affiche à la fin.
 
-   ```bash
-   apt-get update && apt-get install -y curl
-   curl -fsSL https://raw.githubusercontent.com/Victor-root/ZyrDesk/develop/perf/two-pcs/prepare-lxc.sh -o prepare-lxc.sh
-   bash prepare-lxc.sh IP_DU_PC_A IP_DU_PC_B
-   ```
-
-   Il affiche à la fin une ligne à coller.
-3. **Sur chaque PC** : coller cette ligne dans PowerShell ouvert en administrateur. Puis faire ouvrir la session toute seule au démarrage avec [Autologon](https://learn.microsoft.com/sysinternals/downloads/autologon), l'outil de Microsoft, et installer ZyrDesk depuis les [Releases](https://github.com/Victor-root/ZyrDesk/releases). Un compte ZyrDesk réservé aux essais, le même sur les deux.
-4. **GitHub** : dans le conteneur, `su - zyr`, puis `gh auth login` avec un jeton limité au dépôt ZyrDesk (« Contents » en écriture, « Actions » en lecture), et `gh auth setup-git`.
-5. **Lancer** : `su - zyr`, `tmux`, `cd ZyrDesk`, `claude --remote-control`. Premier message : « Suis docs/testing/DEUX-PC.md », avec les deux lignes que les PC ont affichées.
-
-**Ce que ces accès permettent.** Le conteneur ne joint qu'Internet et les deux PC. Les deux PC, eux, voient tout le réseau de la maison, et Claude en est administrateur : la règle 1 ci-dessous l'interdit, mais seul un réseau séparé (VLAN) l'empêcherait.
+**Ce que ces accès permettent.** Le conteneur sert à d'autres travaux et voit tout le réseau de la maison, comme les deux PC, dont Claude devient administrateur. Rien de technique ne l'arrête donc aux deux PC : c'est la règle 1 ci-dessous qui le fait.
 
 **Ce qui reste à la main.** Ni prise connectée ni réveil par le réseau : un PC entièrement figé attend qu'on appuie sur son bouton.
 
 ## 2. Règles
 
-1. Rien d'autre que ces deux PC : aucun autre appareil du réseau n'est cherché, sondé ni joint, depuis le conteneur comme depuis les PC.
+1. Rien d'autre que ces deux PC : aucun autre appareil du réseau n'est cherché, sondé ni joint, depuis le conteneur comme depuis les PC. Du conteneur, rien de ce qui existait n'est changé : ni réseau, ni pare-feu, ni services, ni autres projets.
 2. **Jamais d'arrêt, de veille ni de veille prolongée** : seulement `Restart-Computer`. Rien ne rallumerait le PC.
 3. Ce qui coupe le réseau d'un PC se remet tout seul : le rétablissement est programmé (tâche planifiée du compte système) **avant** la coupure. Un veilleur redémarre de toute façon le PC, une seule fois, après un quart d'heure sans réseau.
 4. Ni BIOS, ni partition, ni pilote réseau. Un pilote graphique ne change que si l'essai porte sur lui, un PC à la fois.
@@ -36,6 +29,7 @@ Ce document est la feuille de route d'une session Claude Code qui tourne dans un
 
 ## 3. Agir sur les PC
 
+- **Se connecter** : `ssh -i ~/.ssh/zyrdesk-bench nom@adresse`. Le PC n'accepte que cette clé, depuis ce conteneur : si l'adresse du conteneur change, la ligne est à recoller.
 - **SSH n'a pas d'écran.** Il ouvre une session à part, où une fenêtre ne s'affiche nulle part. Tout ce qui se voit, ZyrDesk compris, se lance par une tâche planifiée au nom de la personne (`New-ScheduledTaskPrincipal -LogonType Interactive`).
 - **Une session sans fenêtre** : `zyr-cli connect` ouvre une vraie session, décode chaque image et affiche ce qu'elle coûte chaque seconde. Il ne dessine rien : il ne juge ni l'affichage ni la fluidité à l'écran, qui se mesurent avec la fenêtre.
 - **Compiler** : le conteneur compile pour Windows (`--release --target x86_64-pc-windows-gnu`), ce qui suffit pour chercher et comparer. Une mesure qui fait foi se prend sur la version publiée, compilée autrement.
