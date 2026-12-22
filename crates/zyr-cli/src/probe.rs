@@ -2,6 +2,8 @@
 //!
 //! Packets leave in bursts, one per frame, the way a video encoder sends
 //! them: that rhythm is what puts a path to the test, not a steady flow.
+//! On a local link, the packets of a frame are written together, as the
+//! engine writes them.
 //! Each packet carries its own age, so the round trip reads itself on
 //! return without the two computers having to agree on the time.
 //!
@@ -150,10 +152,21 @@ enum Out {
 }
 
 impl Out {
-    async fn send(&mut self, packet: &[u8]) -> io::Result<()> {
+    /// Sends the packets of one frame, `size` bytes each, end to end in
+    /// `frame`.
+    async fn send(&mut self, frame: &[u8], size: usize) -> io::Result<()> {
         match self {
-            Out::Bare(socket) => socket.send(packet).await.map(drop),
-            Out::Tunnel(writer) => writer.send(Channel::Video, packet).await,
+            Out::Bare(socket) => {
+                for packet in frame.chunks(size) {
+                    socket.send(packet).await?;
+                }
+                Ok(())
+            }
+            Out::Tunnel(writer) => {
+                writer
+                    .send_all(frame.chunks(size).map(|packet| (Channel::Video, packet)))
+                    .await
+            }
         }
     }
 }
@@ -221,19 +234,20 @@ pub async fn probe(road: Road, cadence: Cadence) -> io::Result<Outcome> {
 /// Sends until the time is up, and reports how many packets went out and
 /// over how long.
 async fn send(out: &mut Out, start: Instant, cadence: Cadence) -> io::Result<(u64, Duration)> {
-    let mut packet = vec![0u8; cadence.size as usize];
-    let mut rhythm = tokio::time::interval(cadence.interval());
+    let size = cadence.size as usize;
     let per_frame = cadence.packets_per_frame();
+    let mut frame = vec![0u8; size * per_frame as usize];
+    let mut rhythm = tokio::time::interval(cadence.interval());
     let mut sent = 0u64;
 
     while start.elapsed() < cadence.duration {
         rhythm.tick().await;
-        for _ in 0..per_frame {
-            let age = start.elapsed().as_nanos() as u64;
+        let age = start.elapsed().as_nanos() as u64;
+        for packet in frame.chunks_mut(size) {
             packet[..TIMESTAMP].copy_from_slice(&age.to_le_bytes());
-            out.send(&packet).await?;
-            sent += 1;
         }
+        out.send(&frame, size).await?;
+        sent += u64::from(per_frame);
     }
 
     Ok((sent, start.elapsed()))
@@ -257,13 +271,24 @@ async fn gather(mut back: Back, start: Instant, duration: Duration) -> Vec<Round
 }
 
 /// Sends back every picture that arrives on the link, unchanged: the
-/// stand-in engine at the far end of the tunnel.
+/// stand-in engine at the far end of the tunnel. What has arrived
+/// together goes back together, as an engine writes a whole picture.
 pub async fn echo_pictures(link: Link) -> io::Result<()> {
     let (mut reader, mut writer) = link.split();
-    while let Some((channel, packet)) = reader.next().await? {
-        if channel == Channel::Video {
-            writer.send(Channel::Video, &packet).await?;
+    let mut waiting = Vec::new();
+    while let Some(first) = reader.next().await? {
+        waiting.push(first);
+        // No time at all: only what is already there.
+        while let Ok(more) = tokio::time::timeout(Duration::ZERO, reader.next()).await {
+            let Some(more) = more? else { break };
+            waiting.push(more);
         }
+        let pictures = waiting
+            .iter()
+            .filter(|(channel, _)| *channel == Channel::Video)
+            .map(|(channel, packet)| (*channel, &packet[..]));
+        writer.send_all(pictures).await?;
+        waiting.clear();
     }
     Ok(())
 }

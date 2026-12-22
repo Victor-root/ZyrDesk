@@ -147,6 +147,22 @@ jobs:
           if (-not $found) { throw "makensis introuvable après l'installation de NSIS" }
           $found.DirectoryName >> $env:GITHUB_PATH
       - run: cargo build --release --workspace
+      # What a picture pays to cross the product's own pipes and the
+      # tunnel, on a real Windows and in release, the only build where the
+      # figure means anything. Read and compared from one push to the next,
+      # never a threshold: a shared runner is no steady machine.
+      - name: Mesurer ce que coûte le tunnel
+        run: |
+          $cli = "target\release\zyr-cli.exe"
+          $me = (& $cli identity | Select-Object -First 1).Trim()
+          $waiting = Start-Process -FilePath $cli -PassThru -NoNewWindow `
+            -ArgumentList "bench", "host", "--pair", $me, "--rate", "80"
+          Start-Sleep -Seconds 2
+          foreach ($rate in 40, 80) {
+            Write-Host "===== $rate Mb/s ====="
+            & $cli bench client 127.0.0.1 --pair $me --rate $rate --duration 10
+          }
+          Stop-Process -Id $waiting.Id
       # The quotes are not decoration: without them, PowerShell splits
       # -DVERSION=0.1.0 into two arguments and makensis looks for a script
       # named ".1.0".
