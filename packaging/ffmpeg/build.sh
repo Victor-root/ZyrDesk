@@ -11,6 +11,9 @@
 # Usage:
 #   build.sh windows <out-dir>   cross-compiles the DLLs kept in vendor/ffmpeg
 #   build.sh linux <out-dir>     native build of the same codecs, for tests
+#   build.sh sources <out-dir>   everything the DLLs are made from, in one
+#                                archive, which the GPL asks to be handed
+#                                to whoever is handed the DLLs
 #
 # Runs on Linux (Ubuntu 24.04 is what it is written against). Needs
 # curl, git, tar, xz, make, gcc, nasm and pkg-config; the windows target
@@ -59,19 +62,22 @@ mingw_host=x86_64-w64-mingw32
 windows_system_dlls=(ADVAPI32.dll bcrypt.dll KERNEL32.dll msvcrt.dll ole32.dll)
 
 usage() {
-    echo "usage: $0 windows|linux <out-dir>" >&2
+    echo "usage: $0 windows|linux|sources <out-dir>" >&2
     exit 2
 }
 
 [[ $# -eq 2 ]] || usage
 target="$1"
 case "${target}" in
-    windows | linux) ;;
+    windows | linux | sources) ;;
     *) usage ;;
 esac
 out_dir="$(realpath -m "$2")"
 
-required_tools=(curl git tar xz make gcc nasm pkg-config sha256sum patch)
+required_tools=(curl git tar xz sha256sum patch)
+if [[ "${target}" != sources ]]; then
+    required_tools+=(make gcc nasm pkg-config)
+fi
 if [[ "${target}" == windows ]]; then
     required_tools+=(cmake "${mingw_host}-gcc" "${mingw_host}-g++" "${mingw_host}-objdump")
 fi
@@ -131,11 +137,25 @@ for change in "${patches_dir}"/*.patch; do
 done
 fetch_tarball "https://downloads.xiph.org/releases/opus/opus-${opus_version}.tar.gz" "${opus_sha256}"
 fetch_git https://code.videolan.org/videolan/x264.git "${x264_commit}" "${x264_commit}" "${src_dir}/x264"
-if [[ "${target}" == windows ]]; then
+if [[ "${target}" != linux ]]; then
     fetch_git https://github.com/FFmpeg/nv-codec-headers.git "refs/tags/${nv_codec_headers_tag}" \
         "${nv_codec_headers_commit}" "${src_dir}/nv-codec-headers"
     fetch_git https://github.com/intel/libvpl.git "refs/tags/${libvpl_tag}" "${libvpl_commit}" "${src_dir}/libvpl"
     fetch_git https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git "${amf_commit}" "${amf_commit}" "${src_dir}/AMF"
+fi
+
+if [[ "${target}" == sources ]]; then
+    # FFmpeg as it is compiled, ZyrDesk's changes applied; the script and
+    # those changes with it. Of AMD's repository, the headers are all that
+    # goes in, and the rest weighs far more than everything else here.
+    mkdir -p "${out_dir}"
+    cp -r "$(dirname "${patches_dir}")" "${src_dir}/packaging-ffmpeg"
+    find "${src_dir}/AMF" -mindepth 1 -maxdepth 1 ! -name amf ! -name LICENSE.txt -exec rm -rf {} +
+    find "${src_dir}/AMF/amf" -mindepth 1 -maxdepth 1 ! -name public -exec rm -rf {} +
+    find "${src_dir}/AMF/amf/public" -mindepth 1 -maxdepth 1 ! -name include -exec rm -rf {} +
+    XZ_OPT=-T0 tar --exclude-vcs -cJf "${out_dir}/zyrdesk-ffmpeg-sources.tar.xz" -C "${src_dir}" .
+    echo "Sources in ${out_dir}/zyrdesk-ffmpeg-sources.tar.xz"
+    exit 0
 fi
 
 if [[ "${target}" == windows ]]; then

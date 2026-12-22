@@ -205,3 +205,61 @@ jobs:
           name: zyrdesk-setup
           path: packaging/windows/ZyrDesk-Setup-*.exe
           if-no-files-found: error
+
+  # Every push to `develop` that passes everything above is a version the
+  # installed computers are offered (docs/DECISIONS.md, D354). Never the
+  # repository's « latest »: that one is the server's, which its
+  # installation script asks for by that name.
+  publish:
+    name: Publication
+    needs: [quality, quality-windows, dependencies, tests, installer]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: zyrdesk-setup
+          path: published
+      # Whoever is handed FFmpeg has to be handed what it is made from: once
+      # for each FFmpeg, and every version that carries it says where.
+      - name: Joindre les sources de FFmpeg
+        run: |
+          made_from=$(cat packaging/ffmpeg/build.sh packaging/ffmpeg/patches/* | sha256sum | cut -c1-12)
+          tag="ffmpeg-$made_from"
+          echo "FFMPEG_TAG=$tag" >> "$GITHUB_ENV"
+          if ! gh release view "$tag" > /dev/null 2>&1; then
+            bash packaging/ffmpeg/build.sh sources sources
+            gh release create "$tag" sources/* --target "$GITHUB_SHA" --prerelease \
+              --title "Sources de FFmpeg ($made_from)" \
+              --notes "Le code source exact du FFmpeg livré avec ZyrDesk, modifications comprises, et le script qui le compile."
+          fi
+      # What the window shows of a version is the lines that start with a
+      # dash: the titles of what was changed since the one before.
+      - name: Publier
+        run: |
+          installer=$(ls published/ZyrDesk-Setup-*.exe)
+          version=$(basename "$installer" .exe)
+          version=${version#ZyrDesk-Setup-}
+          # Asked for again by hand after it went through: it is there.
+          if gh release view "windows-$version" > /dev/null 2>&1; then exit 0; fi
+          if before=$(git describe --tags --match 'windows-*' --abbrev=0 HEAD 2> /dev/null); then
+            changes=$(git log --format='- %s' "$before..HEAD")
+          else
+            changes=$(git log -12 --format='- %s')
+          fi
+          {
+            echo "$changes"
+            echo
+            echo "Installer : télécharger \`$(basename "$installer")\` ci-dessous et le lancer. Windows prévient que l'éditeur est inconnu : « Informations complémentaires », puis « Exécuter quand même »."
+            echo
+            echo "ZyrDesk est livré avec FFmpeg, sous licence GPL : [ses sources](https://github.com/$GITHUB_REPOSITORY/releases/tag/$FFMPEG_TAG)."
+          } > notes.md
+          gh release create "windows-$version" "$installer" --target "$GITHUB_SHA" --prerelease \
+            --title "ZyrDesk $version" --notes-file notes.md

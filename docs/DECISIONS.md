@@ -5269,6 +5269,18 @@ Un VPN entre deux ordinateurs du même bureau répond presque aussi vite que le 
 
 **Vérifié.** Sous Wine avec le vrai service, et à chaque envoi sur un vrai Windows par GitHub : installation, mise à jour par-dessus, service en marche, même identité, désinstallation.
 
+## D354. Chaque envoi qui passe tous les essais devient une version publiée (2026-12-22, pendant MZ)
+
+> Deuxième étape des mises à jour, après [D353](#d353-linstallateur-est-complet-et-reprend-un-zyrdesk-compilé-à-la-main-2026-12-22-pendant-mz).
+
+**Ce qui est fait.** Quand un envoi sur `develop` passe tout ce que GitHub vérifie, l'installateur qu'il vient de fabriquer et d'essayer est publié dans les « Releases » du dépôt, sous `windows-0.1.N`, avec les titres de ce qui a changé depuis la version d'avant. Rien n'est publié si un seul essai échoue.
+
+**Des versions préliminaires, au sens de GitHub.** Le script d'installation du serveur demande à GitHub « la dernière version » : celles de Windows ne doivent jamais prendre cette place, et n'ont pas les fichiers qu'il cherche.
+
+**Les sources de FFmpeg.** Sa licence demande de fournir le code exact à qui reçoit le programme. `packaging/ffmpeg/build.sh sources` le rassemble, modifications comprises ; il est publié une fois par FFmpeg, et chaque version dit où le trouver.
+
+**Pas de clé de signature.** La question s'est posée. Tout vient du même dépôt GitHub : une clé rangée dans ses réglages serait à la portée de qui le contrôle, et ne protégerait que de ce que protègent déjà la liaison chiffrée et l'empreinte que GitHub donne de chaque fichier. Elle deviendra utile le jour où les fichiers passeront par ailleurs. **Ce qui protège les ordinateurs, c'est donc le compte GitHub** : qui le tient peut publier une version.
+
 ## Décisions ouvertes (défauts proposés, à confirmer avant le jalon concerné)
 
 - O1 (avant M5). Concurrence de sessions : défaut = 1 spectateur entrant actif avec reprise possible (takeover), plusieurs sessions sortantes autorisées.
