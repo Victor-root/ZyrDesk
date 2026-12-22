@@ -56,17 +56,31 @@ impl Drop for AccessList {
 /// Creates one instance of a pipe that only the accounts named in
 /// `access`, an access list in its text form, may open.
 pub fn create(options: &ServerOptions, address: &str, access: &str) -> io::Result<NamedPipeServer> {
+    with_access(access, |attributes| {
+        // SAFETY: the attributes, and the list they point to, live until
+        // the call returns, which is all Windows reads them for.
+        unsafe {
+            options.create_with_security_attributes_raw(
+                address,
+                attributes.cast_mut().cast::<c_void>(),
+            )
+        }
+    })
+}
+
+/// Lets `make` create something with the access list `access`, in its
+/// text form. What it is handed is gone once it returns.
+pub(crate) fn with_access<T>(
+    access: &str,
+    make: impl FnOnce(*const SECURITY_ATTRIBUTES) -> io::Result<T>,
+) -> io::Result<T> {
     let list = AccessList::from_text(access)?;
-    let mut attributes = SECURITY_ATTRIBUTES {
+    let attributes = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: list.0,
         bInheritHandle: 0,
     };
-    // SAFETY: the attributes, and the list they point to, live until
-    // the call returns, which is all Windows reads them for.
-    unsafe {
-        options.create_with_security_attributes_raw(address, &raw mut attributes as *mut c_void)
-    }
+    make(&raw const attributes)
 }
 
 /// How many times a busy pipe is tried before giving up.
@@ -84,9 +98,15 @@ const BETWEEN_TRIES: Duration = Duration::from_millis(20);
 
 /// Opens a pipe, trying again for a moment while it is busy.
 pub async fn open(address: &str) -> io::Result<NamedPipeClient> {
+    patiently(|| ClientOptions::new().open(address)).await
+}
+
+/// Opens a pipe with `opening`, trying again for a moment while it is
+/// busy.
+pub(crate) async fn patiently<T>(opening: impl Fn() -> io::Result<T>) -> io::Result<T> {
     let mut attempt = 1;
     loop {
-        match ClientOptions::new().open(address) {
+        match opening() {
             Err(e) if attempt < ATTEMPTS && e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
                 attempt += 1;
                 tokio::time::sleep(BETWEEN_TRIES).await;

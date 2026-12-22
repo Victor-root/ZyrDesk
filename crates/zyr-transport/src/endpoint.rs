@@ -515,14 +515,17 @@ impl TunnelEndpoint {
         media: impl Into<Media>,
         listen: SocketAddr,
     ) -> Result<Self, EndpointError> {
-        Self::client_on_path(identity, peer, media, listen, Path::Direct)
+        Self::client_on_path(identity, peer, media, Sending::Inputs, listen, Path::Direct)
     }
 
-    /// The same, on a path whose quality is imposed.
+    /// The same, on a path whose quality is imposed, and sending what
+    /// `sending` says: the measurement bench sends pictures from both
+    /// ends, where a session only ever does from one.
     pub fn client_on_path(
         identity: &Identity,
         peer: Fingerprint,
         media: impl Into<Media>,
+        sending: Sending,
         listen: SocketAddr,
         path: Path,
     ) -> Result<Self, EndpointError> {
@@ -530,7 +533,7 @@ impl TunnelEndpoint {
             identity,
             peer,
             PROTOCOL,
-            transport_discovering(media.into(), Sending::Inputs),
+            transport_discovering(media.into(), sending),
         )?;
         let (mut endpoint, room) = open(listen, None, path)?;
         endpoint.set_default_client_config(config);

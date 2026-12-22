@@ -5052,6 +5052,20 @@ L'interface ne décide rien. Où en est un ordinateur et par quelle route on le 
 
 **Ce qui se voit.** L'accès à distance s'ouvre dès que ZyrDesk est à l'écran, même après des tentatives de connexion restées sans suite. Le journal ne se remplit plus de sondes vers un ordinateur qui n'est jamais venu.
 
+## D338. Une image sort des tubes locaux d'un seul coup (2026-12-22, pendant MZ)
+
+> Achève [D261](#d261-les-paquets-dune-image-passent-les-tubes-locaux-dun-seul-coup-2026-10-10-pendant-mz), qui n'avait réglé que l'écriture. Première étape d'une revue complète du code demandée par Victor, pour jouer en streaming.
+
+**Le constat.** Une image traverse deux tubes locaux, du moteur hôte à son service, puis du service du client au lecteur. Depuis D261 elle y entre d'un seul coup, mais elle en ressortait par miettes : sous Windows, la bibliothèque des entrées et sorties (`mio`) lit un tube par morceaux de 4 Ko, quelle que soit la place qu'on lui donne, et ne demande le suivant qu'une fois celui-ci pris. Une image de 100 Ko coûtait donc vingt-cinq tours de la boucle, sur chaque ordinateur. Le tube ne gardait de plus que 64 Ko : écrire une image plus grosse attendait que l'autre bout en ait lu une partie, à ce même rythme.
+
+**La mesure.** Le banc (`zyr-cli bench`) écrit maintenant comme le moteur, et GitHub le lance à chaque envoi sur un vrai Windows, en version finale. À 40 Mb/s, avant ce changement, l'aller-retour par les tubes et le tunnel coûtait 4,4 ms de plus que sans, et un paquet sur vingt attendait un intervalle d'image entier (16,5 ms de plus) : la fin d'une image ne sortait qu'à l'arrivée de la suivante.
+
+**Ce qui est fait.** Le lien local a ses propres lectures et écritures sous Windows (`zyr-link`, `windows_stream.rs`) : une lecture prend tout ce que le tube contient, jusqu'à 256 Ko, et le tube garde 512 Ko, de quoi prendre une image entière sans attendre. La plupart des opérations se terminent sur place, sans un tour de boucle ; pour les autres, un fil du système attend et réveille la tâche. Le format sur le tube ne change pas, ni qui peut l'ouvrir. Le tube de commande de la fenêtre, qui ne porte pas d'image, garde la bibliothèque.
+
+**Les essais.** Tous ceux du lien passent sur les vrais tubes de Windows ; un de plus vérifie qu'une attente abandonnée ne prend rien à la suivante.
+
+**Ce qui se voit.** Rien à l'écran, sinon une image un peu plus tôt et plus régulière. Dans le journal, les écritures de la ligne `tunnel` du client et de la ligne `link` de l'hôte. Le gain se lit d'un envoi à l'autre à l'étape « Mesurer ce que coûte le tunnel » de GitHub.
+
 ## Décisions ouvertes (défauts proposés, à confirmer avant le jalon concerné)
 
 - O1 (avant M5). Concurrence de sessions : défaut = 1 spectateur entrant actif avec reprise possible (takeover), plusieurs sessions sortantes autorisées.

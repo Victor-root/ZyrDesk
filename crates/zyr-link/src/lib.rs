@@ -26,6 +26,8 @@
 pub mod testing;
 #[cfg(windows)]
 pub mod windows_pipe;
+#[cfg(windows)]
+mod windows_stream;
 
 use std::io;
 
@@ -131,8 +133,8 @@ const LENGTH: usize = 4;
 const HEAD: usize = LENGTH + 1;
 
 /// Room made for one read when no frame in progress needs more: enough
-/// for dozens of video datagrams, so a burst costs few reads.
-const READ_AHEAD: usize = 64 * 1024;
+/// for the datagrams of a whole picture, so a burst costs few reads.
+const READ_AHEAD: usize = 256 * 1024;
 
 /// Characters drawn for a link's name.
 ///
@@ -353,51 +355,36 @@ impl LinkWriter {
 #[cfg(windows)]
 mod mechanism {
     use std::io;
-    use std::os::windows::io::AsRawHandle;
 
-    use tokio::net::windows::named_pipe::{NamedPipeServer, PipeMode, ServerOptions};
     use windows_sys::Win32::System::Pipes::{
         GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
     };
 
     use super::Link;
-    use crate::windows_pipe;
+    use crate::{windows_pipe, windows_stream};
 
-    pub type Waiting = NamedPipeServer;
+    pub(crate) use crate::windows_stream::Waiting;
 
     pub fn claim(drawn: &str, access_list: &str) -> io::Result<(String, Waiting)> {
         let name = format!(r"\\.\pipe\ZyrDesk-link-{drawn}");
-        let pipe = windows_pipe::create(
-            ServerOptions::new()
-                // Only the first instance claims a name: whoever sat on
-                // it earlier makes this fail rather than answer in the
-                // link's place.
-                .first_pipe_instance(true)
-                // And no second instance may join it later: a link
-                // takes one connection, ever.
-                .max_instances(1)
-                .reject_remote_clients(true)
-                .pipe_mode(PipeMode::Byte),
-            &name,
-            access_list,
-        )?;
+        let pipe = Waiting::claim(&name, access_list)?;
         Ok((name, pipe))
     }
 
-    pub async fn accept(pipe: Waiting) -> io::Result<Link> {
-        pipe.connect().await?;
+    pub async fn accept(waiting: Waiting) -> io::Result<Link> {
+        let pipe = waiting.accept().await?;
         let mut peer = 0;
         // SAFETY: the handle is the pipe's own, open for the whole
         // call, and the output is ours.
-        let known = unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut peer) } != 0;
+        let known = unsafe { GetNamedPipeClientProcessId(pipe.raw(), &mut peer) } != 0;
         Ok(Link::over(pipe, known.then_some(peer)))
     }
 
     pub async fn connect(name: &str) -> io::Result<Link> {
-        let pipe = windows_pipe::open(name).await?;
+        let pipe = windows_pipe::patiently(|| windows_stream::open(name)).await?;
         let mut peer = 0;
         // SAFETY: as above, on the calling end.
-        let known = unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut peer) } != 0;
+        let known = unsafe { GetNamedPipeServerProcessId(pipe.raw(), &mut peer) } != 0;
         Ok(Link::over(pipe, known.then_some(peer)))
     }
 }
@@ -793,6 +780,25 @@ mod tests {
         feeding.write_all(rest).await.unwrap();
         let (channel, arrived) = reads.next().await.unwrap().unwrap();
         assert_eq!((channel, &arrived[..]), (Channel::Control, &b"whole"[..]));
+    }
+
+    #[tokio::test]
+    async fn a_wait_abandoned_on_a_real_link_takes_nothing_from_the_next() {
+        let (accepted, connected) = both_ends().await;
+        let (mut reads, _) = accepted.split();
+        let (_, mut writes) = connected.split();
+        for turn in 0..20 {
+            // The system is reading for this side when the wait is let go
+            // of: what it brings next belongs to the next wait.
+            let waited = tokio::time::timeout(std::time::Duration::ZERO, reads.next()).await;
+            assert!(waited.is_err(), "nothing was sent yet");
+            writes
+                .send(Channel::Video, &payload(turn, 70_000))
+                .await
+                .unwrap();
+            let (_, arrived) = reads.next().await.unwrap().unwrap();
+            assert_eq!(arrived, payload(turn, 70_000));
+        }
     }
 
     #[tokio::test]

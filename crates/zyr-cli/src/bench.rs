@@ -23,7 +23,7 @@ use zyr_proto::fingerprint::Fingerprint;
 use zyr_proto::net::EVERY_INTERFACE;
 use zyr_proto::paths;
 use zyr_transport::{
-    Connection, Identity, Media, MediaProfile, Path, TunnelEndpoint, datagram_budget,
+    Connection, Identity, Media, MediaProfile, Path, Sending, TunnelEndpoint, datagram_budget,
 };
 use zyr_tunnel::aside::{self, Given, Wanted};
 use zyr_tunnel::{Answers, Tunnel, service_channel};
@@ -293,6 +293,7 @@ async fn measure(args: ClientArgs) -> Result<(), Box<dyn Error>> {
         &identity,
         args.pair,
         serving,
+        Sending::Pictures,
         SocketAddr::new(EVERY_INTERFACE, 0),
         path,
     )?;
