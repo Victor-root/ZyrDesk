@@ -1,0 +1,24 @@
+A new rate reaches NVENC without starting the stream again.
+
+FFmpeg asks for the encoder to be reset and for a key frame each time
+the rate changes. NVENC needs neither for a rate alone (NVIDIA's own low
+latency sample changes it without them), and the rate of a session
+follows what the road bears: each step cost a key frame squeezed into the
+room of an ordinary picture, seen as a blur.
+
+--- a/libavcodec/nvenc.c
++++ b/libavcodec/nvenc.c
+@@ -2850,9 +2850,10 @@
+         }
+ 
+         if (reconfig_bitrate) {
+-            params.resetEncoder = 1;
+-            params.forceIDR = 1;
+-
++            /* ZyrDesk: neither resetEncoder nor forceIDR. The encoder takes
++             * the new rate at its next picture and goes on from the last
++             * one: a rate that follows the road would otherwise pay a key
++             * frame at each step. */
+             needs_encode_config = 1;
+             needs_reconfig = 1;
+         }

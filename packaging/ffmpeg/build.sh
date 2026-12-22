@@ -19,9 +19,12 @@
 #
 # Every source is pinned: a tarball by its SHA-256, a git repository by
 # the exact commit of its release. Nothing is taken from the system
-# besides the toolchain, so both targets carry the same code.
+# besides the toolchain, so both targets carry the same code. What
+# ZyrDesk changes in FFmpeg is in patches/, each saying why.
 
 set -euo pipefail
+
+patches_dir="$(dirname "$(realpath "$0")")/patches"
 
 ffmpeg_version=9.0.2
 ffmpeg_sha256=8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e
@@ -39,12 +42,10 @@ opus_sha256=6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1
 nv_codec_headers_tag=n13.0.19.1
 nv_codec_headers_commit=88fee5c37318c991a8762d423530f91681e32e3a
 
-amf_version=1.5.3
-amf_headers_sha256=570c8f6593b8c24a6e47a0a9c59b216a7198138e660ba4011590ae913343d5c3
-# The headers archive carries no licence file; this is the one of the
-# repository at the commit the release was made from.
+# Taken from the repository, at the commit the release 1.5.3 was made
+# from, and not from the archive of headers published beside it: that one
+# was replaced after the release, under the same name.
 amf_commit=8c648005e07d4309033282bfd9947df2c7e76104
-amf_license_sha256=eb297397aaa455b5668ab67d216b83828466152dab123fa92384c6ec16b74170
 
 libvpl_tag=v2.17.0
 libvpl_commit=d77f9195cf495b937631607333288fd917ae8939
@@ -70,7 +71,7 @@ case "${target}" in
 esac
 out_dir="$(realpath -m "$2")"
 
-required_tools=(curl git tar xz make gcc nasm pkg-config sha256sum)
+required_tools=(curl git tar xz make gcc nasm pkg-config sha256sum patch)
 if [[ "${target}" == windows ]]; then
     required_tools+=(cmake "${mingw_host}-gcc" "${mingw_host}-g++" "${mingw_host}-objdump")
 fi
@@ -123,16 +124,18 @@ fetch_git() {
 
 echo "Fetching sources"
 fetch_tarball "https://ffmpeg.org/releases/ffmpeg-${ffmpeg_version}.tar.xz" "${ffmpeg_sha256}"
+for change in "${patches_dir}"/*.patch; do
+    # Not one line of fuzz: a change that no longer fits a new FFmpeg is
+    # read again rather than applied beside its place.
+    patch --fuzz=0 -p1 -d "${src_dir}/ffmpeg-${ffmpeg_version}" < "${change}"
+done
 fetch_tarball "https://downloads.xiph.org/releases/opus/opus-${opus_version}.tar.gz" "${opus_sha256}"
 fetch_git https://code.videolan.org/videolan/x264.git "${x264_commit}" "${x264_commit}" "${src_dir}/x264"
 if [[ "${target}" == windows ]]; then
     fetch_git https://github.com/FFmpeg/nv-codec-headers.git "refs/tags/${nv_codec_headers_tag}" \
         "${nv_codec_headers_commit}" "${src_dir}/nv-codec-headers"
     fetch_git https://github.com/intel/libvpl.git "refs/tags/${libvpl_tag}" "${libvpl_commit}" "${src_dir}/libvpl"
-    fetch_tarball "https://github.com/GPUOpen-LibrariesAndSDKs/AMF/releases/download/v${amf_version}/AMF-headers-v${amf_version}.tar.gz" \
-        "${amf_headers_sha256}"
-    fetch_file "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/AMF/${amf_commit}/LICENSE.txt" \
-        "${amf_license_sha256}" "${src_dir}/AMF-LICENSE.txt"
+    fetch_git https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git "${amf_commit}" "${amf_commit}" "${src_dir}/AMF"
 fi
 
 if [[ "${target}" == windows ]]; then
@@ -172,7 +175,7 @@ if [[ "${target}" == windows ]]; then
 
     echo "AMD AMF headers"
     mkdir -p "${deps_dir}/include"
-    cp -r "${src_dir}/amf-headers-v${amf_version}/AMF" "${deps_dir}/include/"
+    cp -r "${src_dir}/AMF/amf/public/include" "${deps_dir}/include/AMF"
 
     echo "Intel VPL dispatcher"
     cmake \
@@ -302,7 +305,7 @@ cp "${ffmpeg_dir}/COPYING.GPLv2" "${licenses_dir}/FFmpeg-COPYING.GPLv2"
 cp "${src_dir}/x264/COPYING" "${licenses_dir}/x264-COPYING"
 cp "${src_dir}/opus-${opus_version}/COPYING" "${licenses_dir}/opus-COPYING"
 cp "${src_dir}/libvpl/LICENSE" "${licenses_dir}/libvpl-LICENSE"
-cp "${src_dir}/AMF-LICENSE.txt" "${licenses_dir}/AMF-LICENSE.txt"
+cp "${src_dir}/AMF/LICENSE.txt" "${licenses_dir}/AMF-LICENSE.txt"
 # Each of these headers carries its own notice and there is no licence
 # file beside them.
 for header in "${src_dir}/nv-codec-headers/include/ffnvcodec/"*.h; do

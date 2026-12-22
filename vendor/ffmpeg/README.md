@@ -65,9 +65,9 @@ encodeur.
 
 | Fichier | Taille | Empreinte SHA-256 |
 |---|---|---|
-| `avcodec-63.dll` | 7 273 984 octets | `e6912ba8216ff616887565ef0e4d66873884abd923ae70b6ed76aa9e783309b2` |
-| `avutil-61.dll` | 2 363 392 octets | `b89a0fe14b34ff4132ef4017a786510d2d0a4ad1baed025af305b34ce2914857` |
-| `swresample-7.dll` | 139 264 octets | `f3d6e9de010827436760ee719780e4345f0e5e4fae9f4b25c085f482441f9392` |
+| `avcodec-63.dll` | 7 273 984 octets | `4768f0addab171bc54c6faaef73c6afdfb5e789d2a43ef7fe0904fd64fc9ef32` |
+| `avutil-61.dll` | 2 363 392 octets | `f0007fc37164089bcf0ff4c2b63c910d4b538391e82c16a18f9e953cadd0113a` |
+| `swresample-7.dll` | 139 264 octets | `f6aedcb1ba8fa56c418d24e25f299b57e6697916929a16b9369836099aa1e38b` |
 
 Chaque compilation inscrit sa date et son dossier de travail dans les
 fichiers : une nouvelle compilation donne donc d'autres empreintes, même
@@ -94,13 +94,20 @@ script refuse de terminer si une autre dépendance apparaît.
 | x264 | branche `stable` (version 165) | commit `b35605ace3ddf7c1a5d67a2eb553f034aef41d55` de https://code.videolan.org/videolan/x264 |
 | Opus | 1.6.1 | `opus-1.6.1.tar.gz`, SHA-256 `6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1` (identique à celle publiée par Xiph) |
 | nv-codec-headers (NVIDIA) | n13.0.19.1 | commit `88fee5c37318c991a8762d423530f91681e32e3a` de https://github.com/FFmpeg/nv-codec-headers |
-| En-têtes AMF (AMD) | 1.5.3 | `AMF-headers-v1.5.3.tar.gz`, SHA-256 `570c8f6593b8c24a6e47a0a9c59b216a7198138e660ba4011590ae913343d5c3` ; licence prise au commit `8c648005e07d4309033282bfd9947df2c7e76104` de https://github.com/GPUOpen-LibrariesAndSDKs/AMF |
+| En-têtes AMF (AMD) | 1.5.3 | commit `8c648005e07d4309033282bfd9947df2c7e76104` de https://github.com/GPUOpen-LibrariesAndSDKs/AMF, celui de la publication. L'archive d'en-têtes publiée à côté n'est plus utilisée : son contenu a été remplacé après coup, sous le même nom |
 | libvpl (Intel) | 2.17.0 | commit `d77f9195cf495b937631607333288fd917ae8939` de https://github.com/intel/libvpl, répartiteur seul |
 
 Chacune était la dernière version stable au moment de la compilation,
 sauf les en-têtes NVIDIA, restés en 13.0 pour la raison dite plus haut.
 Les adresses exactes et les empreintes sont écrites en tête du script,
 qui refuse toute source qui ne correspond pas.
+
+**Ce que ZyrDesk change dans FFmpeg** est dans `packaging/ffmpeg/patches`,
+appliqué par le script, un fichier par changement, avec sa raison. Un seul
+aujourd'hui : sur une carte NVIDIA, un nouveau débit est pris sans
+repartir d'une image clé (D339 dans `docs/DECISIONS.md`). Une nouvelle
+version de FFmpeg où un changement ne s'applique plus arrête le script :
+on le relit, on ne le force pas.
 
 Compilé sous Ubuntu 24.04 avec la chaîne mingw-w64 d'Ubuntu (GCC 13.2,
 mingw-w64 11.0.1, fils d'exécution natifs de Windows), nasm 2.16.01 et
@@ -119,7 +126,7 @@ Options passées à FFmpeg, telles que les DLL les rapportent
 --enable-decoder='h264,hevc,av1,opus' --enable-parser='h264,hevc,av1,opus'
 --enable-encoder='libx264,libopus' --target-os=mingw32 --arch=x86_64
 --cross-prefix=x86_64-w64-mingw32-
---extra-cflags=-I/tmp/zyrdesk-ffmpeg.g9b68o/deps/include
+--extra-cflags=-I/tmp/zyrdesk-ffmpeg.ulr5Y1/deps/include
 --extra-ldflags=-static --extra-libs=-lstdc++ --enable-w32threads
 --enable-d3d11va --enable-ffnvcodec --enable-nvenc --enable-amf
 --enable-libvpl --enable-mediafoundation
@@ -161,7 +168,8 @@ Ils doivent accompagner les DLL partout où elles sont livrées.
 **Obligation de fournir le code source.** La GPL demande que quiconque
 reçoit ces DLL puisse obtenir le code source exact qui les a produites,
 avec de quoi le recompiler. Ce code, ce sont les sources listées
-ci-dessus, dans ces versions exactes, plus `packaging/ffmpeg/build.sh`.
+ci-dessus, dans ces versions exactes, plus `packaging/ffmpeg` (le script
+et ses changements).
 Chaque publication de ZyrDesk qui contient ces DLL doit donc rendre ces
 sources disponibles, et le rester aussi longtemps que la publication
 est distribuée. Le plus sûr est de joindre les archives de ces sources

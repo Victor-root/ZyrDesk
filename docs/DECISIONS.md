@@ -5066,6 +5066,20 @@ L'interface ne décide rien. Où en est un ordinateur et par quelle route on le 
 
 **Ce qui se voit.** Rien à l'écran, sinon une image un peu plus tôt et plus régulière. Dans le journal, les écritures de la ligne `tunnel` du client et de la ligne `link` de l'hôte. Le gain se lit d'un envoi à l'autre à l'étape « Mesurer ce que coûte le tunnel » de GitHub.
 
+## D339. Changer de débit ne coûte plus d'image clé sur une carte NVIDIA (2026-12-22, pendant MZ)
+
+> Finit ce que [D265](#d265-le-débit-suit-ce-que-la-route-porte-2026-10-10-pendant-mz) laissait à « l'étape suivante », et que [D321](#d321-une-route-large-qui-cale-nest-pas-une-route-pleine-2026-10-22-pendant-mz) a retrouvé dans un journal : c'est cette image clé, floue, qu'on voyait à chaque à-coup.
+
+**Le constat.** Quand le débit demandé change, FFmpeg remet l'encodeur NVIDIA à zéro et lui demande une image clé. Une image clé pèse plusieurs images ordinaires, et l'encodeur n'a la place que d'une : elle sort floue, et l'image met un moment à se refaire. Depuis que le débit suit la route, cela arrive à chaque ajustement, donc justement quand le réseau hésite.
+
+**Ce qui est fait.** Notre FFmpeg est corrigé (`packaging/ffmpeg/patches/nvenc-rate-without-key-frame.patch`) : l'encodeur prend le nouveau débit à l'image suivante et continue de la précédente. NVIDIA le permet pour un débit seul, et son propre exemple à faible latence fait ainsi. C'est le premier changement que ZyrDesk apporte à FFmpeg ; il s'applique à la compilation, sans aucune tolérance, et s'il ne s'applique plus à une version future, la compilation s'arrête. Les DLL de `vendor/ffmpeg` sont refaites.
+
+**Une source AMD qui a changé sous le même nom.** L'archive d'en-têtes AMD 1.5.3 n'a plus l'empreinte notée en octobre : elle a été remplacée après sa publication. Le script l'a refusée, comme il le doit. Les mêmes en-têtes sont désormais pris dans le dépôt officiel d'AMD, au commit de cette version, dont l'empreinte ne peut pas changer. Ce que notre FFmpeg en emploie est identique dans les deux.
+
+**Ce qui n'est pas vérifié ici.** Aucune carte NVIDIA n'est disponible sur la machine de développement. Dans le journal `pace` de l'hôte, les images clés sont comptées par raison : la raison « l'encodeur lui-même » doit disparaître aux changements de débit (lignes « stream ... now at ... kb/s »). Si la carte refusait le nouveau débit, `engine` dirait « failed to reconfigure nvenc ».
+
+**Ce qui se voit.** Plus de flou d'un instant quand le débit s'ajuste ou quand on bouge le curseur de débit, sur un hôte NVIDIA.
+
 ## Décisions ouvertes (défauts proposés, à confirmer avant le jalon concerné)
 
 - O1 (avant M5). Concurrence de sessions : défaut = 1 spectateur entrant actif avec reprise possible (takeover), plusieurs sessions sortantes autorisées.

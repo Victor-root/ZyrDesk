@@ -336,8 +336,9 @@ impl VideoEncoder {
     /// Asks for another rate, from the next frame on when the encoder
     /// allows it.
     ///
-    /// NVENC starts its stream again at the new rate: its next packet is
-    /// a key frame, and flagged so.
+    /// The stream goes on: nothing here makes the next packet a key
+    /// frame. NVENC would, left as FFmpeg drives it; ours is built not
+    /// to (`packaging/ffmpeg/patches`).
     pub fn set_bitrate(&mut self, kbps: u32) -> Result<Applied, CodecError> {
         if kbps == 0 {
             return Err(CodecError::Invalid("a zero rate".to_string()));

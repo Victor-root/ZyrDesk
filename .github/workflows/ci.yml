@@ -72,14 +72,14 @@ jobs:
       # The engine's tests run FFmpeg for real. Windows finds the build
       # kept in vendor/ffmpeg by itself; Linux gets its own, made by the
       # same script from the same sources, and made again only when the
-      # script changes.
+      # script or its patches change.
       - name: Retrouver FFmpeg pour Linux
         id: ffmpeg
         if: runner.os == 'Linux'
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/ffmpeg
-          key: ffmpeg-linux-${{ hashFiles('packaging/ffmpeg/build.sh') }}
+          key: ffmpeg-linux-${{ hashFiles('packaging/ffmpeg/**') }}
       - name: Compiler FFmpeg pour Linux
         if: runner.os == 'Linux' && steps.ffmpeg.outputs.cache-hit != 'true'
         run: |
