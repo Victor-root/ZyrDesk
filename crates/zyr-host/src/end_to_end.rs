@@ -86,6 +86,10 @@ pub(crate) use zyr_codec::testing::ffmpeg;
 /// Longest wait for anything from the engine.
 const PATIENCE: Duration = Duration::from_secs(10);
 
+/// How long a link nobody reads may take to fill, at the rate the tests
+/// ask for: Windows' holds half a mebibyte.
+const STILL_FILLING: Duration = Duration::from_secs(40);
+
 /// Held by each session for as long as it lasts, and by any other test
 /// that opens an encoder.
 ///
@@ -873,11 +877,18 @@ async fn a_link_that_falls_behind_gets_a_key_frame_and_nothing_undecodable() {
     let mut far = Far::start("crowded", 60, Box::new(SilentSound)).await;
     let (_, first) = far.open(wanted()).await;
     far.pictures_of(first, 5).await;
-    // The player stops reading, long enough for the link and the queue
-    // before it to fill, then reads slower than the pictures come: they
-    // are dropped on the way, again and again. A picture goes onto the
-    // link in one write, and the system holds many before it is full.
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // The player stops reading until the link and the queue before it
+    // are full, however much the system holds of a link, then reads slower
+    // than the pictures come: they are dropped on the way, again and again.
+    let full = Instant::now() + STILL_FILLING;
+    while far
+        .journal
+        .lines_with("found the link full and was dropped")
+        .is_empty()
+    {
+        assert!(Instant::now() < full, "the link never filled");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     far.read_slowly(Duration::from_secs(3), Duration::from_millis(40))
         .await;
     far.read_for(Duration::from_millis(500)).await;

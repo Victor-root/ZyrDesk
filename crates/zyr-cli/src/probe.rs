@@ -14,7 +14,9 @@
 
 use std::io;
 use std::net::SocketAddr;
+use std::pin::pin;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use socket2::{Domain, Protocol, Socket, Type};
@@ -278,8 +280,7 @@ pub async fn echo_pictures(link: Link) -> io::Result<()> {
     let mut waiting = Vec::new();
     while let Some(first) = reader.next().await? {
         waiting.push(first);
-        // No time at all: only what is already there.
-        while let Ok(more) = tokio::time::timeout(Duration::ZERO, reader.next()).await {
+        while let Some(more) = at_once(reader.next()).await {
             let Some(more) = more? else { break };
             waiting.push(more);
         }
@@ -291,6 +292,22 @@ pub async fn echo_pictures(link: Link) -> io::Result<()> {
         waiting.clear();
     }
     Ok(())
+}
+
+/// What `waited` gives without waiting: nothing when it is not there yet.
+///
+/// Asked once and let go of, never through a wait of no time at all: the
+/// shortest wait there is lasts until the next tick of the clock, fifteen
+/// milliseconds on Windows, and the bench then measured itself.
+async fn at_once<F: Future>(waited: F) -> Option<F::Output> {
+    let mut waited = pin!(waited);
+    std::future::poll_fn(|cx| {
+        Poll::Ready(match waited.as_mut().poll(cx) {
+            Poll::Ready(given) => Some(given),
+            Poll::Pending => None,
+        })
+    })
+    .await
 }
 
 /// Reads back the age written in a packet and works out its round trip.
