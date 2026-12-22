@@ -70,7 +70,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
 
-pub use ahead::{Ahead, put_ahead};
+pub use ahead::{Ahead, a_session_is_open, put_ahead};
 #[cfg(windows)]
 pub use attention::{forget_it, let_it_be_pressed, press};
 #[cfg(windows)]

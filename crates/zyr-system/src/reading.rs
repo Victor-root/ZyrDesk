@@ -2,12 +2,15 @@
 //!
 //! How busy the processors are and which programs keep them busy, what
 //! the system counted of UDP and IP, what the network card that reaches
-//! the far computer has carried and lost, and how busy each program kept
-//! each engine of the graphics cards. What they gained between two
+//! the far computer has carried and lost, and what this program holds.
+//! What they gained between two
 //! readings is worked out and worded in `counted.rs`.
+//!
+//! Nothing here goes through Windows' performance counters: those have
+//! every program that reads one load the libraries of whoever publishes
+//! some, and the service is no place for the code of others.
 
 use std::net::IpAddr;
-use std::ptr;
 use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{FILETIME, INVALID_HANDLE_VALUE};
@@ -19,48 +22,40 @@ use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
-use windows_sys::Win32::System::Performance::{
-    PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE,
-    PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA, PdhAddEnglishCounterW, PdhCloseQuery,
-    PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
+use windows_sys::Win32::System::ProcessStatus::{
+    K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentThread, GetProcessTimes, GetSystemTimes, OpenProcess,
-    PROCESS_QUERY_LIMITED_INFORMATION, SetThreadPriority, THREAD_PRIORITY_LOWEST,
+    GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetProcessHandleCount,
+    GetProcessTimes, GetSystemTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    SetThreadPriority, THREAD_PRIORITY_IDLE,
 };
-use zyr_win32::{Handle, read_wide, wide};
+use zyr_win32::{Handle, read_wide};
 
-use crate::counted::{Card, Carried, Cpu, EngineUse, Ip, Kind, Program, Raw, Udp};
+use crate::counted::{Card, Carried, Cpu, Held, Ip, Kind, Program, Raw, Udp};
 
 /// What a card says its speed is when it does not know.
 const UNKNOWN_SPEED: u64 = u64::MAX;
 
-/// The counter the Task Manager reads for the graphics cards: one
-/// instance for each program and each engine it uses.
-const ENGINES: &str = "\\GPU Engine(*)\\Utilization Percentage";
-
 /// The computer's own counters, read a second at a time.
 pub struct Vitals {
     before: Option<Raw>,
-    /// Missing on a Windows without the graphics cards' counters.
-    engines: Option<Engines>,
 }
 
 impl Vitals {
     /// Starts reading.
     ///
-    /// Meant to be called on the thread that will read, which is put at
-    /// the lowest priority: going through every program on the computer
-    /// takes a few milliseconds, and they must never be taken from a
-    /// picture.
+    /// Meant to be called on the thread that will read, which then runs
+    /// only when nothing else would: going through every program on the
+    /// computer takes a few milliseconds, and they must never be taken
+    /// from a picture, nor from the game it shows. The lowest of the
+    /// ordinary priorities is not enough: the service goes before the
+    /// other programs while a session is open, its slowest thread with it.
     pub fn start() -> Option<Self> {
         // SAFETY: the pseudo-handle of the calling thread, which needs no
         // closing.
-        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) };
-        Some(Self {
-            before: None,
-            engines: Engines::open(),
-        })
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE) };
+        Some(Self { before: None })
     }
 
     /// What the counters gained since the last reading, told for the
@@ -70,14 +65,15 @@ impl Vitals {
     /// `peer` is where the session's packets go: the card that reaches it
     /// is the one followed.
     pub fn second(&mut self, peer: Option<IpAddr>) -> Option<String> {
+        let (programs, threads) = programs();
         let now = Raw {
             at: Instant::now(),
             cpu: cpu(),
-            programs: programs(),
+            programs,
             udp: udp(),
             ip: ip(),
             card: peer.and_then(card_towards),
-            engines: self.engines.as_ref().map(Engines::read).unwrap_or_default(),
+            held: held(threads),
         };
         let told = self
             .before
@@ -88,108 +84,31 @@ impl Vitals {
     }
 }
 
-/// The graphics cards' engines, as the performance counters say how busy
-/// each program keeps them. Windows works the share out between two
-/// readings of the query: the first one gives nothing.
-struct Engines {
-    query: PDH_HQUERY,
-    counter: PDH_HCOUNTER,
-}
-
-impl Engines {
-    fn open() -> Option<Self> {
-        let mut query = ptr::null_mut();
-        // SAFETY: a slot of ours for the query, live counters asked for.
-        if unsafe { PdhOpenQueryW(ptr::null(), 0, &mut query) } != 0 {
-            return None;
-        }
-        // Closed by its guard if the counter is refused.
-        let mut engines = Self {
-            query,
-            counter: ptr::null_mut(),
-        };
-        let path = wide(ENGINES);
-        // SAFETY: the query is live, the path ends with a nought, and the
-        // slot for the counter is ours.
-        let added =
-            unsafe { PdhAddEnglishCounterW(engines.query, path.as_ptr(), 0, &mut engines.counter) };
-        (added == 0).then_some(engines)
+/// What this program holds, `threads` being how many it runs.
+fn held(threads: u32) -> Option<Held> {
+    let mut handles = 0;
+    // SAFETY: the pseudo handle of this process and a slot of ours.
+    if unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut handles) } == 0 {
+        return None;
     }
-
-    /// Each program's share of each engine it used since the last reading,
-    /// the engines it left idle aside.
-    fn read(&self) -> Vec<EngineUse> {
-        // SAFETY: a live query.
-        if unsafe { PdhCollectQueryData(self.query) } != 0 {
-            return Vec::new();
-        }
-        let (mut bytes, mut count) = (0u32, 0u32);
-        // SAFETY: a live counter, asked how much room its values take.
-        let asked = unsafe {
-            PdhGetFormattedCounterArrayW(
-                self.counter,
-                PDH_FMT_DOUBLE,
-                &mut bytes,
-                &mut count,
-                ptr::null_mut(),
-            )
-        };
-        if asked != PDH_MORE_DATA {
-            return Vec::new();
-        }
-        // Words of eight bytes, for the values' alignment.
-        let mut buffer = vec![0u64; (bytes as usize).div_ceil(8)];
-        // SAFETY: a buffer of ours, of the size the counter asked for.
-        let read = unsafe {
-            PdhGetFormattedCounterArrayW(
-                self.counter,
-                PDH_FMT_DOUBLE,
-                &mut bytes,
-                &mut count,
-                buffer.as_mut_ptr().cast(),
-            )
-        };
-        if read != 0 {
-            return Vec::new();
-        }
-        // SAFETY: the counter wrote `count` items at the start of the
-        // buffer, and the names they point to further in it.
-        let items = unsafe {
-            std::slice::from_raw_parts(
-                buffer.as_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>(),
-                count as usize,
-            )
-        };
-        items
-            .iter()
-            .filter(|item| {
-                matches!(
-                    item.FmtValue.CStatus,
-                    PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA
-                )
-            })
-            .filter_map(|item| {
-                // SAFETY: the value was asked for as a double.
-                let percent = unsafe { item.FmtValue.Anonymous.doubleValue } as f32;
-                if percent <= 0.0 || item.szName.is_null() {
-                    return None;
-                }
-                // SAFETY: a name ending with a nought, in the buffer.
-                let name = unsafe {
-                    let length = (0..).take_while(|&at| *item.szName.add(at) != 0).count();
-                    read_wide(std::slice::from_raw_parts(item.szName, length))
-                };
-                EngineUse::from_counter(&name, percent)
-            })
-            .collect()
-    }
-}
-
-impl Drop for Engines {
-    fn drop(&mut self) {
-        // SAFETY: the query opened here, with its counter, closed once.
-        unsafe { PdhCloseQuery(self.query) };
-    }
+    let mut memory = PROCESS_MEMORY_COUNTERS_EX {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        ..PROCESS_MEMORY_COUNTERS_EX::default()
+    };
+    // SAFETY: the longer form of the structure, which begins like the
+    // shorter one the call names and says its own size.
+    let read = unsafe {
+        K32GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            (&raw mut memory).cast::<PROCESS_MEMORY_COUNTERS>(),
+            memory.cb,
+        )
+    };
+    (read != 0).then_some(Held {
+        handles,
+        threads,
+        memory: memory.PrivateUsage as u64,
+    })
 }
 
 /// A time of Windows, in hundreds of nanoseconds.
@@ -212,13 +131,17 @@ fn cpu() -> Option<Cpu> {
     })
 }
 
-/// Every program that could be asked, and the processor time it has used.
-fn programs() -> Vec<Program> {
+/// Every program that could be asked, and the processor time it has used;
+/// then how many threads this one runs.
+fn programs() -> (Vec<Program>, u32) {
     // SAFETY: a snapshot of the running programs, closed by its guard.
     let snapshot = Handle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) });
     if snapshot.0 == INVALID_HANDLE_VALUE {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
+    // SAFETY: a question about this program.
+    let me = unsafe { GetCurrentProcessId() };
+    let mut threads = 0;
     let mut entry = PROCESSENTRY32W {
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
         ..PROCESSENTRY32W::default()
@@ -227,6 +150,9 @@ fn programs() -> Vec<Program> {
     // SAFETY: an entry of ours, with the size of it said.
     let mut more = unsafe { Process32FirstW(snapshot.0, &mut entry) } != 0;
     while more {
+        if entry.th32ProcessID == me {
+            threads = entry.cntThreads;
+        }
         if let Some(time) = processor_time(entry.th32ProcessID) {
             programs.push(Program {
                 id: entry.th32ProcessID,
@@ -237,7 +163,7 @@ fn programs() -> Vec<Program> {
         // SAFETY: the same entry, still ours.
         more = unsafe { Process32NextW(snapshot.0, &mut entry) } != 0;
     }
-    programs
+    (programs, threads)
 }
 
 /// The processor time a program has used, when it lets itself be asked.
@@ -375,5 +301,6 @@ mod tests {
         assert!(told.contains("; UDP "), "{told}");
         assert!(told.contains("; IP "), "{told}");
         assert!(told.contains("; card "), "{told}");
+        assert!(told.contains("; this program holds "), "{told}");
     }
 }

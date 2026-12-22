@@ -15,10 +15,21 @@
 //!
 //! The first session asks, the last one gives everything back.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use zyr_proto::log::Log;
 
 /// What this module's lines are filed under.
 const TAG: &str = "priority";
+
+/// Sessions open in this program, in either direction.
+static OPEN: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether a session is open in this program: what can wait until none is
+/// asks here.
+pub fn a_session_is_open() -> bool {
+    OPEN.load(Ordering::Relaxed) > 0
+}
 
 /// This program kept ahead for as long as this is held.
 ///
@@ -28,6 +39,7 @@ pub struct Ahead;
 
 impl Drop for Ahead {
     fn drop(&mut self) {
+        OPEN.fetch_sub(1, Ordering::Relaxed);
         mechanism::behind();
     }
 }
@@ -35,6 +47,7 @@ impl Drop for Ahead {
 /// A session is opening here: until it ends, this program goes before
 /// the computer's others.
 pub fn put_ahead(log: &Log) -> Ahead {
+    OPEN.fetch_add(1, Ordering::Relaxed);
     mechanism::ahead(&log.about(TAG));
     Ahead
 }

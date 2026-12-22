@@ -5113,6 +5113,40 @@ Un VPN entre deux ordinateurs du même bureau répond presque aussi vite que le 
 
 **Les essais.** Le vrai câble prend la session au VPN qui la tenait, ne la lui rend pas pour une sonde manquée, et la perd si un VPN s'en empare ; deux sessions vers le même ordinateur ne se touchent pas ; le lien perdu en pleine session n'est annoncé que comme une absence, et révoquer l'appareil la termine toujours.
 
+## D342. Le service ne charge plus le code des autres : les compteurs de la carte graphique partent (2026-12-22, pendant MZ)
+
+> Retire la mesure de [D324](#d324-la-ligne-vitals-dit-qui-occupe-la-carte-graphique-2026-10-24-pendant-mz). Suite de [D329](#d329-le-service-et-le-moteur-écrivent-dans-leur-journal-ce-qui-les-fait-tomber-2026-10-26-pendant-mz), [D333](#d333-ce-qui-fait-tomber-un-programme-est-dit-sans-demander-de-mémoire-2026-10-31-pendant-mz), [D335](#d335-le-service-a-sa-console-dans-un-fichier-2026-11-01-pendant-mz) et [D336](#d336-le-travail-du-service-a-sa-propre-pile-et-ses-derniers-mots-nen-demandent-presque-pas-2026-11-01-pendant-mz).
+
+**Le suspect.** Tout le code du service qui parle à Windows a été relu : aucune faute de mémoire de notre côté. Mais entre le 22 et le 25 octobre, une seule chose nouvelle est entrée dans le service : la lecture, chaque seconde, des compteurs de performance de Windows pour la carte graphique. La première chute date du 26, après 29 heures de marche ; je n'en trouve aucune trace avant. Ces compteurs ne se lisent pas comme les autres : Windows charge dans le programme qui les demande les bibliothèques de ceux qui en publient (pilotes, logiciels installés), et une faute dans l'une d'elles fait tomber ce programme. Cela explique tout ce qui a été vu, à commencer par des fautes à des endroits chaque fois différents de `ntdll`, un journal dont le fichier cesse de prendre des lignes ([D332](#d332-un-journal-qui-ne-prend-plus-ses-lignes-se-rouvre-et-dit-pourquoi-2026-10-31-pendant-mz)), et un détecteur de chute jamais appelé. **C'est le meilleur suspect, pas une preuve.**
+
+**Ce qui est fait.** La mesure est retirée entièrement. Elle n'avait plus d'usage : la question qu'elle posait est suivie autrement depuis [D326](#d326-le-moteur-hôte-dit-combien-de-temps-il-attend-lécran-2026-10-24-pendant-mz). Le service n'a plus aucun chemin vers ces compteurs, et le commentaire du fichier dit pourquoi. À la place, la ligne `vitals` dit ce que le service tient lui-même : « this program holds 512 handles, 24 threads and 90 MB ». Un chiffre qui monte d'heure en heure dirait une fuite, l'autre façon pour un service de tomber au bout d'un jour.
+
+**Ce qu'il faut regarder.** Si le service tient plusieurs jours, le suspect était le bon. S'il retombe, les lignes `vitals` des heures d'avant disent si quelque chose montait.
+
+**Ce qui se voit.** Rien à l'écran. Le Gestionnaire des tâches de Windows montre toujours qui occupe la carte.
+
+## D343. Rien ne passe plus à côté de l'image qui la gêne (2026-12-22, pendant MZ)
+
+**Le constat.** Une relecture de ce que le service fait pendant une session, à côté du transport de l'image, a trouvé cinq choses qui lui prennent du temps ou de la route :
+
+- *Le réseau local balayé toutes les trente secondes.* Tant qu'aucun autre ZyrDesk n'est connu sur le réseau, donc pendant toute session à travers Internet, le service frappait à ses 254 adresses d'un coup. Pour chaque adresse vide, Windows demande à tout le réseau à qui elle est, et en Wi-Fi ces questions partent à la vitesse la plus lente : l'air est pris pendant un bon dixième de seconde.
+- *Le journal écrit sur place, un à la fois.* Chaque ligne attendait le disque, et l'antivirus derrière ; et quand le fichier passe 12 Mo, six mégaoctets sont recopiés pendant que tout ce qui a quelque chose à dire attend, y compris le code qui reçoit les paquets.
+- *Le presse-papiers relu en entier quatre fois par seconde.* Une grande capture d'écran laissée là était relue et empreinte deux fois à chaque tour.
+- *La lecture des compteurs passait devant le jeu.* Son fil était « au plus bas », mais au plus bas d'un service qui passe devant tout le monde pendant une session ([D264](#d264-le-service-passe-devant-les-autres-programmes-pendant-une-session-2026-10-10-pendant-mz)).
+- *Un fichier collé envoyé par morceaux de 256 Ko* : sur une ligne à 50 Mb/s, chaque morceau retenait trois images.
+
+**Ce qui est fait.**
+
+- Pas de balayage tant qu'une session est ouverte. Les annonces et les questions aux ordinateurs connus continuent.
+- Le journal du service, celui de chaque moteur et celui de la fenêtre sont écrits par un fil à eux : celui qui parle continue aussitôt. L'ordre et la date de chaque ligne ne changent pas, et ce qui a été dit est écrit avant que le programme finisse. Les derniers mots d'un programme qui tombe gardent leur chemin direct.
+- Les octets du presse-papiers ne sont relus que quand la ligne qui les nomme change.
+- Les compteurs ne sont lus que quand rien d'autre ne veut le processeur.
+- La taille des morceaux de fichier suit la route : de 32 à 256 Ko, plus petits dès qu'un morceau met plus de 20 ms. Un collage va aussi vite qu'avant sur un réseau local, et laisse passer l'image ailleurs. Au passage, un ordinateur d'en face ne peut plus demander un morceau de plusieurs gigaoctets, ce qui aurait fait tomber le service.
+
+**Ce qui se voit.** Rien à l'écran, sinon des à-coups en moins, surtout en Wi-Fi et à travers Internet. Ce n'est pas mesuré ici.
+
+**Ce qui reste.** Pendant une session, l'hôte relance toutes les sept secondes deux petits programmes d'aide (le pointeur et le presse-papiers). Un seul, gardé le temps de la session, ferait moins de bruit ; il demande de revoir comment ils finissent.
+
 ## Décisions ouvertes (défauts proposés, à confirmer avant le jalon concerné)
 
 - O1 (avant M5). Concurrence de sessions : défaut = 1 spectateur entrant actif avec reprise possible (takeover), plusieurs sessions sortantes autorisées.

@@ -6,8 +6,7 @@
 //! this computer was doing at that second is written beside them: how
 //! busy it was and with what, what the system counted of UDP and IP,
 //! what the network card that reaches the far computer carried and lost,
-//! and which programs kept which engines of the graphics cards busy.
-//! Held on both sides, since a picture is made on one computer and shown
+//! and what the service itself holds. Held on both sides, since a picture is made on one computer and shown
 //! on the other. What the computer is, which no second changes, is said
 //! once before them.
 //!
@@ -50,8 +49,8 @@ pub fn sample(log: &Log, peer: impl Fn() -> Option<IpAddr> + Send + 'static) -> 
     thread::Builder::new()
         .name("zyrdeskd-vitals".to_string())
         .spawn(move || {
-            // Started here, on the thread that reads: it is the one put
-            // at the lowest priority.
+            // Started here, on the thread that reads: it is the one that
+            // gives way to everything else.
             let Some(mut vitals) = Vitals::start() else {
                 return;
             };

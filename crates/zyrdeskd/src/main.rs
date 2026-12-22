@@ -72,10 +72,12 @@ fn main() -> ExitCode {
             // what the far computer types, over the link the service named.
             StartedFor::Serving(link) => {
                 let journal = zyr_proto::paths::logs_dir().join("engine.log");
-                match Log::open(&journal) {
+                match Log::open_apart(&journal) {
                     Ok(log) => {
                         say_what_fells_it(&journal, "engine");
-                        zyr_host::serve(&link, log)
+                        let ended = zyr_host::serve(&link, log.clone());
+                        log.settle();
+                        ended
                     }
                     // Nothing to say it in: the console, which the service
                     // has pointed at a file of its own, is all that is left.

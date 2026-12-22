@@ -32,7 +32,7 @@
 use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use zyr_proto::clipboard::{HowFar, Listed, Listing, Stamp, weighed};
 use zyr_proto::log::Log;
@@ -41,6 +41,31 @@ use zyr_tunnel::aside::{A_PIECE, Given, Wanted};
 
 /// What this module's lines are filed under.
 const TAG: &str = "files";
+
+/// The smallest piece asked for.
+const LEAST_PIECE: usize = 32 * 1024;
+
+/// How long a piece may take to come, asking included, before the next
+/// one is smaller, and how fast it has to for the next one to be larger.
+///
+/// A piece goes onto the road in one go, and the picture sent just after
+/// it waits for it to pass: on a wire between two rooms that is two
+/// milliseconds for the largest, on a line of fifty megabits it was the
+/// whole of three pictures. Twenty milliseconds is about what one picture
+/// can wait without a hand on a mouse noticing.
+const TOO_LONG: Duration = Duration::from_millis(20);
+const SHORT: Duration = Duration::from_millis(8);
+
+/// How much to ask for next, a piece of `last` having taken `took`.
+fn next_piece(last: usize, took: Duration) -> usize {
+    if took > TOO_LONG {
+        (last / 2).max(LEAST_PIECE)
+    } else if took < SHORT {
+        (last * 2).min(A_PIECE)
+    } else {
+        last
+    }
+}
 
 /// The one transfer coming into this computer, when there is one.
 ///
@@ -69,6 +94,10 @@ struct Coming {
     /// that is not finished, which for ten thousand files is a walk
     /// nobody needs to take.
     at: usize,
+    /// How much is asked for at a time, and when the piece on its way was
+    /// first asked for.
+    piece: usize,
+    asked: Option<Instant>,
     where_they_land: PathBuf,
     since: Instant,
     /// When a piece last landed.
@@ -116,6 +145,8 @@ pub fn coming_in(stamp: Stamp, listed: &Listing, log: &Log) -> Result<(), String
         done: vec![0; listed.files().len()],
         listed: listed.clone(),
         at: 0,
+        piece: LEAST_PIECE,
+        asked: None,
         where_they_land,
         since: Instant::now(),
         last_piece: Instant::now(),
@@ -132,16 +163,17 @@ pub fn coming_in(stamp: Stamp, listed: &Listing, log: &Log) -> Result<(), String
 /// has all its bytes, which are the two ways of saying the far computer
 /// may stop sending.
 pub fn what_is_still_wanted() -> Option<Wanted> {
-    let coming = COMING.lock().expect("transfer under way");
-    let coming = coming.as_ref()?;
+    let mut coming = COMING.lock().expect("transfer under way");
+    let coming = coming.as_mut()?;
     let rank = coming.at;
     // Nothing past the end of the list, which is a transfer with all its
     // bytes: the far computer reads that as « you may stop sending ».
     coming.listed.at(rank)?;
+    coming.asked.get_or_insert_with(Instant::now);
     Some(Wanted {
         rank: rank as u32,
         from: coming.done[rank],
-        how_many: A_PIECE as u32,
+        how_many: coming.piece as u32,
     })
 }
 
@@ -182,8 +214,14 @@ pub fn take(given: &Given, log: &Log) -> Result<bool, String> {
     // empty one is a file that was already whole: both move on, and
     // neither is a fault. Without the second, a file whose weight changed
     // between the copy and the paste would be asked for for ever.
-    if coming.done[rank] >= file.bytes() || given.bytes.len() < A_PIECE {
+    if coming.done[rank] >= file.bytes() || given.bytes.len() < coming.piece {
         coming.at = rank + 1;
+    }
+    // Only a whole piece says how fast the road takes one.
+    if let Some(asked) = coming.asked.take()
+        && given.bytes.len() == coming.piece
+    {
+        coming.piece = next_piece(coming.piece, asked.elapsed());
     }
     let over = coming.at >= coming.listed.files().len();
     say_how_far(coming, over, log);
@@ -347,6 +385,20 @@ mod tests {
     }
 
     #[test]
+    fn pieces_grow_on_a_wide_road_and_shrink_on_a_narrow_one() {
+        let mut piece = LEAST_PIECE;
+        for _ in 0..10 {
+            piece = next_piece(piece, Duration::from_millis(2));
+        }
+        assert_eq!(piece, A_PIECE);
+        for _ in 0..10 {
+            piece = next_piece(piece, Duration::from_millis(60));
+        }
+        assert_eq!(piece, LEAST_PIECE);
+        assert_eq!(next_piece(piece, Duration::from_millis(12)), piece);
+    }
+
+    #[test]
     fn a_transfer_moves_file_by_file_and_finishes() {
         let _alone = alone();
         let (log, folder) = a_log("going");
@@ -362,7 +414,7 @@ mod tests {
             Some(Wanted {
                 rank: 0,
                 from: 0,
-                how_many: A_PIECE as u32
+                how_many: LEAST_PIECE as u32
             })
         );
         assert!(!take(&given(0, 0, b"abc".to_vec()), &log).unwrap());
@@ -396,16 +448,16 @@ mod tests {
         let (log, folder) = a_log("twice");
         // A full piece of a longer file, so that the first piece does
         // not finish the transfer.
-        let whole = A_PIECE as u64 + 3;
+        let whole = LEAST_PIECE as u64 + 3;
         let listed = Listing::of(vec![Listed::new("one.txt", whole).unwrap()]);
         let same = a_copy("twice");
 
         coming_in(same, &listed, &log).unwrap();
-        take(&given(0, 0, vec![b'a'; A_PIECE]), &log).unwrap();
+        take(&given(0, 0, vec![b'a'; LEAST_PIECE]), &log).unwrap();
         coming_in(same, &listed, &log).unwrap();
         assert_eq!(
             how_far().unwrap().done,
-            A_PIECE as u64,
+            LEAST_PIECE as u64,
             "the transfer started over from zero"
         );
 

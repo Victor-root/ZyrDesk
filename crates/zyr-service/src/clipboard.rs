@@ -40,12 +40,14 @@
 //! when the last session goes it takes the file away, which is how the
 //! helper is told to let go and end.
 
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use zyr_proto::clipboard::{Clip, Head, Kind, Stamp};
 use zyr_proto::log::Log;
 use zyr_proto::paths;
+use zyr_tunnel::aside::A_PIECE;
 
 use crate::keeper::{Keeper, Timing};
 
@@ -112,6 +114,16 @@ static GIVEN: Mutex<Option<(Stamp, Instant)>> = Mutex::new(None);
 /// What was last found too heavy to cross, so it is said once and not at
 /// every turn of every session.
 static TOO_LARGE: Mutex<Option<Stamp>> = Mutex::new(None);
+
+/// The clip last read from each pair of files, under the line that named
+/// it.
+static LAST_READ: Mutex<Vec<Read>> = Mutex::new(Vec::new());
+
+struct Read {
+    named: PathBuf,
+    line: String,
+    clip: Clip,
+}
 
 /// What last stopped a paste here from starting at all, for the same
 /// reason and to the same end.
@@ -609,10 +621,29 @@ fn already_written(found: &zyr_clipboard::Found) -> bool {
 ///
 /// Nothing when the two do not agree, which is a reading taken between
 /// the two writes and not a fault: the turn after has both halves.
+///
+/// The bytes are read when the line that names them changes and at no
+/// other turn. This is asked several times a second for as long as a
+/// session lasts, beside the picture, and a screenshot left on a
+/// clipboard was read whole and digested twice at every one of them.
 fn written_clip(named: &std::path::Path) -> Option<Clip> {
-    let head: Head = std::fs::read_to_string(named).ok()?.parse().ok()?;
+    let line = std::fs::read_to_string(named).ok()?;
+    let mut last = LAST_READ.lock().expect("the clip last read");
+    if let Some(read) = last.iter().find(|read| read.named == named)
+        && read.line == line
+    {
+        return Some(read.clip.clone());
+    }
+    let head: Head = line.parse().ok()?;
     let bytes = std::fs::read(paths::beside(named)).ok()?;
-    head.matches(&bytes).then(|| Clip::new(head.kind, bytes))
+    let clip = head.matches(&bytes).then(|| Clip::new(head.kind, bytes))?;
+    last.retain(|read| read.named != named);
+    last.push(Read {
+        named: named.to_path_buf(),
+        line,
+        clip: clip.clone(),
+    });
+    Some(clip)
 }
 
 /// Writes down what the clipboard was found to hold.
@@ -669,7 +700,11 @@ pub fn a_piece_of(asked: zyr_tunnel::aside::Wanted) -> Result<zyr_tunnel::aside:
     // Read to whatever really comes, which is what says a file ended:
     // a piece shorter than the one asked for is the end of it, and an
     // empty one is a file that had nothing left.
-    let mut bytes = vec![0u8; asked.how_many as usize];
+    //
+    // Never more than one piece, whatever is asked: the number comes from
+    // the far computer, and room for four gigabytes asked of the system
+    // would have felled the service.
+    let mut bytes = vec![0u8; (asked.how_many as usize).min(A_PIECE)];
     let mut taken = 0;
     while taken < bytes.len() {
         match open.read(&mut bytes[taken..]) {

@@ -136,7 +136,7 @@ pub async fn clear_far_journal(host: String, fingerprint: String) -> Result<(), 
 /// waste.
 fn own_log() -> Option<&'static Log> {
     static LOG: OnceLock<Option<Log>> = OnceLock::new();
-    LOG.get_or_init(|| Log::open(&interface_log()).ok())
+    LOG.get_or_init(|| Log::open_apart(&interface_log()).ok())
         .as_ref()
 }
 
@@ -148,6 +148,13 @@ fn interface_log() -> PathBuf {
 /// lines in, beside the window's.
 pub fn the_log() -> Option<Log> {
     own_log().cloned()
+}
+
+/// Waits until all the window said is written: called as it ends.
+pub fn settle() {
+    if let Some(log) = own_log() {
+        log.settle();
+    }
 }
 
 /// Writes down what the window just did, under that tag.

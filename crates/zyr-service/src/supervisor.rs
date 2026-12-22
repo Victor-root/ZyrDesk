@@ -596,9 +596,13 @@ fn announce(log: &Log) -> Result<zyr_lan::Neighbourhood, String> {
     // everything looks normal on both sides, and only this says whether
     // anything is being heard at all.
     let heard = log.clone();
-    let neighbourhood =
-        zyr_lan::Neighbourhood::open(&name, identity.fingerprint(), move |what| heard.write(what))
-            .map_err(|e| e.to_string())?;
+    let neighbourhood = zyr_lan::Neighbourhood::open(
+        &name,
+        identity.fingerprint(),
+        zyr_system::a_session_is_open,
+        move |what| heard.write(what),
+    )
+    .map_err(|e| e.to_string())?;
     log.write(&format!("announced on the local network as {name}"));
     say_where_this_computer_answers(log);
     Ok(neighbourhood)

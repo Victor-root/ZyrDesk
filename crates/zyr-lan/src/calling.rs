@@ -308,6 +308,7 @@ pub fn start(
     name: String,
     fingerprint: Fingerprint,
     found: Found,
+    busy: fn() -> bool,
     noticed: Arc<dyn Fn(&str) + Send + Sync>,
 ) -> std::io::Result<Calling> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, PORT))?;
@@ -324,6 +325,7 @@ pub fn start(
             name,
             fingerprint,
             found,
+            busy,
             noticed,
             called: None,
             swept: None,
@@ -349,6 +351,8 @@ struct Calls {
     name: String,
     fingerprint: Fingerprint,
     found: Found,
+    /// Whether this computer carries a session right now.
+    busy: fn() -> bool,
     noticed: Arc<dyn Fn(&str) + Send + Sync>,
     /// When this computer last called out, and when it last went through
     /// the network one address at a time.
@@ -407,10 +411,7 @@ impl Calls {
         }
         self.say_who_came_and_went(&around);
 
-        // One address at a time only while nobody has answered: a network
-        // that carries a broadcast never needs it, and one that does not
-        // is not worth knocking on twice a minute forever.
-        let one_by_one = around.is_empty() && self.swept.is_none_or(|last| now >= last + SWEEP);
+        let one_by_one = self.knocks_everywhere(around.is_empty(), now);
         if one_by_one {
             self.swept = Some(now);
         }
@@ -426,6 +427,23 @@ impl Calls {
                 self.say(&question, SocketAddr::from((address, PORT)));
             }
         }
+    }
+
+    /// Whether every address of the networks is to be asked, one at a
+    /// time, now.
+    ///
+    /// Only while nobody has answered: a network that carries a broadcast
+    /// never needs it, and one that does not is not worth knocking on
+    /// twice a minute forever.
+    ///
+    /// And never while a session is open. Each address nobody answers at
+    /// has the system ask the whole network whose it is, and on Wi-Fi such
+    /// a question goes at the lowest speed there is: two hundred and fifty
+    /// of them in a row take the air from the picture for a tenth of a
+    /// second. A session across the Internet is exactly when no neighbour
+    /// is there to stop it.
+    fn knocks_everywhere(&self, alone: bool, now: Instant) -> bool {
+        alone && !(self.busy)() && self.swept.is_none_or(|last| now >= last + SWEEP)
     }
 
     /// Writes down what changed on the list, and only that.
@@ -590,6 +608,7 @@ mod tests {
             name: name.to_string(),
             fingerprint: format!("{seed:02x}").repeat(32).parse().unwrap(),
             found,
+            busy: || false,
             noticed: Arc::new(|_: &str| {}),
             called: None,
             swept: None,
@@ -597,6 +616,20 @@ mod tests {
             mine: Vec::new(),
             asked: HashMap::new(),
         }
+    }
+
+    #[test]
+    fn every_address_is_knocked_on_only_while_alone_and_with_no_session_open() {
+        let now = Instant::now();
+        let mut me = computer("PC-SALON", 1, Found::new());
+        assert!(me.knocks_everywhere(true, now));
+        assert!(!me.knocks_everywhere(false, now), "a neighbour answered");
+        me.busy = || true;
+        assert!(!me.knocks_everywhere(true, now), "a picture is passing");
+        me.busy = || false;
+        me.swept = Some(now);
+        assert!(!me.knocks_everywhere(true, now + ROUND));
+        assert!(me.knocks_everywhere(true, now + SWEEP));
     }
 
     #[test]

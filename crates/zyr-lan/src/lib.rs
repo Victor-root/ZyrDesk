@@ -230,6 +230,7 @@ impl Neighbourhood {
     pub fn open(
         name: &str,
         fingerprint: Fingerprint,
+        busy: fn() -> bool,
         noticed: impl Fn(&str) + Send + Sync + 'static,
     ) -> Result<Self, mdns_sd::Error> {
         let daemon = ServiceDaemon::new()?;
@@ -294,6 +295,7 @@ impl Neighbourhood {
             name.to_string(),
             fingerprint,
             found.clone(),
+            busy,
             noticed.clone(),
         ) {
             Ok(calling) => Some(calling),

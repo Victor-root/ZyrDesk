@@ -91,7 +91,7 @@ pub fn hand_over_to_windows() -> ServiceResult<()> {
 define_windows_service!(ffi_service_main, service_main);
 
 fn service_main(_arguments: Vec<OsString>) {
-    let log = match Log::open(&paths::service_log()) {
+    let log = match Log::open_apart(&paths::service_log()) {
         Ok(log) => log,
         // Without a log there is nothing left to tell anyone: better not
         // to start at all than to run mute and invisible.
@@ -109,6 +109,7 @@ fn service_main(_arguments: Vec<OsString>) {
     if let Err(e) = hold_the_service(&log) {
         log.write(&format!("the service stopped on an error: {e}"));
     }
+    log.settle();
 }
 
 fn hold_the_service(log: &Log) -> ServiceResult<()> {
@@ -177,6 +178,8 @@ fn hold_the_service(log: &Log) -> ServiceResult<()> {
 
     let end = on_a_stack_of_its_own(|| zyr_service::run(&order, log, WIRING), log);
     log.write(&format!("service stopped: {}", reason(end)));
+    // Before Windows is told: it may end the program from then on.
+    log.settle();
 
     // A service that gives up has to tell Windows so, rather than
     // leaving without a word: the services console would otherwise show

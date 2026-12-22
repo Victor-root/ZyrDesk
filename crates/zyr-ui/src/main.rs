@@ -127,6 +127,7 @@ fn main() {
     main_window::show_as_it_was_left();
 
     app::run();
+    journal::settle();
 }
 
 /// Brings the home window back, wherever it was left.

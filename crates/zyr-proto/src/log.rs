@@ -49,7 +49,9 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use time::OffsetDateTime;
@@ -99,6 +101,14 @@ pub const HUNTS: char = 'D';
 ///
 /// Copies share the one open file: the tunnel's tasks write to the same
 /// place as the supervisor, and their lines interleave in order.
+///
+/// Two ways of holding one. [`Log::open`] writes each line where it is
+/// said, which is what a command that ends a moment later wants.
+/// [`Log::open_apart`] hands it to a thread of its own, for a program that
+/// carries a picture: writing a line is a few system calls on a good day,
+/// a wait on an antivirus on a bad one, and cutting the file back moves
+/// megabytes, all of it with every other part of the program that has
+/// something to say waiting behind.
 #[derive(Debug, Clone)]
 pub struct Log {
     held: Arc<Held>,
@@ -121,23 +131,104 @@ pub struct Log {
 /// why it had to be.
 #[derive(Debug)]
 struct Held {
+    kept: Arc<Kept>,
+    /// The thread that writes, for a journal opened apart.
+    apart: Option<Apart>,
+}
+
+#[derive(Debug)]
+struct Kept {
     path: PathBuf,
     file: Mutex<File>,
+}
+
+/// The thread that writes a journal opened apart, and the way to it.
+#[derive(Debug)]
+struct Apart {
+    /// Taken when the last copy goes, which is what ends the thread.
+    lines: Option<SyncSender<Queued>>,
+    writer: Option<JoinHandle<()>>,
+}
+
+/// What the thread that writes is handed.
+#[derive(Debug)]
+enum Queued {
+    Line(String),
+    /// Answered once everything handed over before it is written.
+    Settle(SyncSender<()>),
+}
+
+/// Lines waiting for the thread that writes them, at most.
+///
+/// Several minutes of a session at the pace it is written, and a
+/// megabyte or two. Past that the disk has stopped, and whoever speaks
+/// waits for it, as everybody used to at every line: a journal with a
+/// hole in it is worth less than a late one.
+const WAITING: usize = 4096;
+
+impl Drop for Apart {
+    /// What was said before the last copy went is written before the
+    /// program goes on, and perhaps ends.
+    fn drop(&mut self) {
+        self.lines = None;
+        if let Some(writer) = self.writer.take()
+            && writer.thread().id() != std::thread::current().id()
+        {
+            let _ = writer.join();
+        }
+    }
 }
 
 impl Log {
     /// Opens the log, creating its folder if needed.
     pub fn open(path: &Path) -> io::Result<Self> {
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder)?;
-        }
         Ok(Self {
             held: Arc::new(Held {
-                path: path.to_path_buf(),
-                file: Mutex::new(opened(path)?),
+                kept: Arc::new(Kept::open(path)?),
+                apart: None,
             }),
             tag: OTHERWISE,
         })
+    }
+
+    /// The same, written by a thread of its own: whoever says a line goes
+    /// on at once, and never waits for the disk nor for anyone else's
+    /// line.
+    ///
+    /// Lines are dated when they are said and written in the order they
+    /// were. A program about to end calls [`Log::settle`], or lets its last
+    /// copy go.
+    pub fn open_apart(path: &Path) -> io::Result<Self> {
+        let kept = Arc::new(Kept::open(path)?);
+        let (lines, queued) = sync_channel(WAITING);
+        let writing = Arc::clone(&kept);
+        let writer = std::thread::Builder::new()
+            .name("journal".to_string())
+            .spawn(move || writing.write_down(&queued))?;
+        Ok(Self {
+            held: Arc::new(Held {
+                kept,
+                apart: Some(Apart {
+                    lines: Some(lines),
+                    writer: Some(writer),
+                }),
+            }),
+            tag: OTHERWISE,
+        })
+    }
+
+    /// Waits until everything said so far is written.
+    pub fn settle(&self) {
+        let (settled, answer) = sync_channel(1);
+        if let Some(lines) = self.lines()
+            && lines.send(Queued::Settle(settled)).is_ok()
+        {
+            let _ = answer.recv();
+        }
+    }
+
+    fn lines(&self) -> Option<&SyncSender<Queued>> {
+        self.held.apart.as_ref()?.lines.as_ref()
     }
 
     /// The same journal, writing under that tag.
@@ -223,7 +314,7 @@ impl Log {
     /// The open file, when it can be had within a moment.
     fn held_for_a_moment(&self) -> Option<MutexGuard<'_, File>> {
         for _ in 0..MOMENT_IN_MS {
-            match self.held.file.try_lock() {
+            match self.held.kept.file.try_lock() {
                 Ok(file) => return Some(file),
                 Err(TryLockError::Poisoned(fallen)) => return Some(fallen.into_inner()),
                 Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
@@ -234,46 +325,87 @@ impl Log {
 
     /// Puts one line down, in whichever voice.
     fn said(&self, voice: char, message: &str) {
+        let line = line(voice, self.tag, message);
+        let Some(lines) = self.lines() else {
+            self.held.kept.put(&line);
+            return;
+        };
+        // Refused only when the thread that writes is gone, having fallen:
+        // the line is then written from here.
+        if let Err(refused) = lines.send(Queued::Line(line))
+            && let Queued::Line(line) = refused.0
+        {
+            self.held.kept.put(&line);
+        }
+    }
+}
+
+/// One whole line, as it is written, dated now.
+fn line(voice: char, tag: &str, message: &str) -> String {
+    format!("{} {voice} [{tag}] {message}\n", now())
+}
+
+impl Kept {
+    fn open(path: &Path) -> io::Result<Self> {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        Ok(Self {
+            path: path.to_path_buf(),
+            file: Mutex::new(opened(path)?),
+        })
+    }
+
+    /// Writes what is handed over until nobody is left to say anything.
+    fn write_down(&self, queued: &Receiver<Queued>) {
+        for one in queued {
+            match one {
+                Queued::Line(line) => self.put(&line),
+                Queued::Settle(settled) => {
+                    let _ = settled.send(());
+                }
+            }
+        }
+    }
+
+    /// Writes one whole line at the end of the file.
+    fn put(&self, line_said: &str) {
         // Nothing below can fall while it holds the file, so a lock left
         // by a thread that fell says something is badly wrong elsewhere
         // in the program. That is said, and the journal goes on: it is
         // exactly when a journal is wanted.
-        let mut file = self.held.file.lock().unwrap_or_else(|fallen| {
-            self.held.file.clear_poison();
+        let mut file = self.file.lock().unwrap_or_else(|fallen| {
+            self.file.clear_poison();
             let mut file = fallen.into_inner();
             let _ = put_down(
                 &mut file,
-                &self.line(
+                &line(
                     SAYS,
+                    OTHERWISE,
                     "a thread fell while it held this journal, which goes on",
                 ),
             );
             file
         });
-        let line = self.line(voice, message);
-        if let Err(why) = put_down(&mut file, &line) {
-            self.open_again(&mut file, &why, &line);
+        if let Err(why) = put_down(&mut file, line_said) {
+            self.open_again(&mut file, &why, line_said);
         }
-    }
-
-    /// One whole line, as it is written.
-    fn line(&self, voice: char, message: &str) -> String {
-        format!("{} {voice} [{}] {message}\n", now(), self.tag)
     }
 
     /// Takes a fresh opening of the file in place of one that stopped
     /// taking lines, and says so in it, once that fresh one has shown it
     /// takes them.
-    fn open_again(&self, file: &mut File, why: &io::Error, line: &str) {
-        let Ok(mut fresh) = opened(&self.held.path) else {
+    fn open_again(&self, file: &mut File, why: &io::Error, line_said: &str) {
+        let Ok(mut fresh) = opened(&self.path) else {
             return;
         };
-        let told = self.line(
+        let told = line(
             SAYS,
+            OTHERWISE,
             &format!("the journal's open file stopped taking lines ({why}), and was opened again"),
         );
         if put_down(&mut fresh, &told)
-            .and_then(|()| put_down(&mut fresh, line))
+            .and_then(|()| put_down(&mut fresh, line_said))
             .is_ok()
         {
             // Let go of without being closed: a handle that stopped
@@ -578,7 +710,7 @@ mod tests {
         // Grown past the limit through the file directly: getting
         // there line by line would take up most of the test.
         {
-            let mut file = log.held.file.lock().unwrap();
+            let mut file = log.held.kept.file.lock().unwrap();
             let line = format!("{} filler of no interest\n", now());
             let block = line.repeat(1_000);
             let times = (AT_MOST / block.len() as u64) + 2;
@@ -608,13 +740,71 @@ mod tests {
     }
 
     #[test]
+    fn a_journal_written_apart_keeps_every_line_in_order_and_ends_whole() {
+        let path = fresh_path("apart");
+        let log = Log::open_apart(&path).unwrap();
+        let speaking: Vec<_> = (0..4)
+            .map(|speaker| {
+                let log = log.clone();
+                std::thread::spawn(move || {
+                    for n in 0..500 {
+                        log.write(&format!("speaker {speaker} line {n}"));
+                    }
+                })
+            })
+            .collect();
+        for one in speaking {
+            one.join().unwrap();
+        }
+        log.settle();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(written.lines().count(), 2_000);
+        for speaker in 0..4 {
+            let lines: Vec<&str> = written
+                .lines()
+                .filter(|line| line.contains(&format!("speaker {speaker} ")))
+                .collect();
+            for (n, line) in lines.iter().enumerate() {
+                assert!(line.ends_with(&format!("line {n}")), "{line}");
+            }
+        }
+
+        // The last copy going writes what was still waiting.
+        log.write("goodbye");
+        drop(log);
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.ends_with("goodbye\n"));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_line_said_apart_does_not_wait_for_the_file() {
+        let path = fresh_path("no-wait");
+        let log = Log::open_apart(&path).unwrap();
+        let kept = Arc::clone(&log.held.kept);
+        let holding = kept.file.lock().unwrap();
+        // Said while the file is held by somebody else, the disk or a cut
+        // under way: whoever says it goes on.
+        log.write("said meanwhile");
+        drop(holding);
+        log.settle();
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .ends_with("said meanwhile\n")
+        );
+        drop(log);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn a_journal_whose_file_stops_taking_lines_opens_it_again_and_says_why() {
         let path = fresh_path("opened-again");
         let log = Log::open(&path).unwrap();
         log.write("before");
         // A file that takes no line, in place of the one opened: what a
         // handle that stopped working looks like from here.
-        *log.held.file.lock().unwrap() = File::open(&path).unwrap();
+        *log.held.kept.file.lock().unwrap() = File::open(&path).unwrap();
 
         log.write("after");
         log.write("and on");
@@ -638,7 +828,7 @@ mod tests {
     fn a_journal_left_by_a_thread_that_fell_says_so_once_and_goes_on() {
         let path = fresh_path("fallen");
         let log = Log::open(&path).unwrap();
-        let held = Arc::clone(&log.held);
+        let held = Arc::clone(&log.held.kept);
         let fell = std::thread::spawn(move || {
             let _holding = held.file.lock().unwrap();
             panic!("fell while holding the journal");
