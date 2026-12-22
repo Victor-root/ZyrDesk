@@ -4,7 +4,7 @@ Ce document est la feuille de route d'une session Claude Code qui tourne dans un
 
 ## 1. Mise en place
 
-**Les machines.** Deux PC qui ne contiennent rien de personnel, branchés par câble au même réseau, avec une GTX 1050 Ti chacun : **PC A**, un i3-14100, et **PC B**, un i5-7600. Une adresse fixe pour chacun, réservée dans la box. Une image du disque faite avant.
+**Les machines.** Deux PC qui ne contiennent rien de personnel, branchés par câble au même réseau, sous Windows 11, avec une GTX 1050 Ti chacun : **PC A**, un i3-14100, et **PC B**, un i5-7600 (que Microsoft ne prend pas officiellement en charge : sur lui, aucune grosse mise à jour de Windows pendant une campagne). Une adresse fixe pour chacun, réservée dans la box. Une image du disque faite avant.
 
 1. **L'écran** : un adaptateur HDMI « écran fantôme » sur la sortie de la GTX. S'il y en a d'autres, un sur la sortie de la carte mère, avec la puce Intel activée dans le BIOS : elle s'essaie alors aussi.
 2. **Le conteneur** : Debian 13, non privilégié, 4 cœurs, 8 Go, 60 Go, et rien d'autre dedans. En root :
