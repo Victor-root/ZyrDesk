@@ -16,16 +16,19 @@
 //! knows nothing of contacts.
 
 use std::io;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use tokio::sync::watch;
 use zyr_broker::Grant;
+use zyr_lan::Peer;
 use zyr_media::control::{Frames, Moves, ToEngine};
 use zyr_media::input::InputEvent;
 use zyr_proto::fingerprint::Fingerprint;
 use zyr_proto::paths;
 use zyr_proto::rights::Rights;
-use zyr_transport::{Bytes, authorized};
+use zyr_system::Networks;
+use zyr_transport::{Bytes, authorized, is_card};
 use zyr_tunnel::Sieve;
 
 use crate::account::Account;
@@ -49,16 +52,44 @@ pub enum Visitor {
 
 /// The computers announcing themselves on this local network, when this
 /// computer trusts it.
-pub fn met_on_a_trusted_network(machine: &Machine) -> Vec<Fingerprint> {
-    if !machine.remembered.trust_local_network() {
-        return Vec::new();
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Neighbours {
+    /// Those on a network its owner calls private.
+    pub trusted: Vec<Fingerprint>,
+    /// The names of the others, kept out for that alone.
+    pub kept_out: Vec<String>,
+}
+
+impl Neighbours {
+    /// Whoever announces itself on a network anybody walks into, a hotel's
+    /// or a café's, is anybody: only the networks Windows classes as
+    /// private are trusted, as its owner said they were theirs.
+    ///
+    /// Asks Windows, which takes a few milliseconds: never on a thread
+    /// that carries a session.
+    pub fn met(machine: &Machine) -> Self {
+        if !machine.remembered.trust_local_network() {
+            return Self::default();
+        }
+        let peers = machine.neighbours.peers();
+        if peers.is_empty() {
+            return Self::default();
+        }
+        let networks = Networks::read().unwrap_or_default();
+        Self::sorted(peers, |address| networks.private_towards(address))
     }
-    machine
-        .neighbours
-        .peers()
-        .into_iter()
-        .map(|peer| peer.fingerprint)
-        .collect()
+
+    fn sorted(peers: Vec<Peer>, private: impl Fn(IpAddr) -> bool) -> Self {
+        let mut met = Self::default();
+        for peer in peers {
+            if private(peer.address) {
+                met.trusted.push(peer.fingerprint);
+            } else {
+                met.kept_out.push(peer.name);
+            }
+        }
+        met
+    }
 }
 
 /// Who that computer is to this one, once let in.
@@ -67,15 +98,31 @@ pub fn met_on_a_trusted_network(machine: &Machine) -> Vec<Fingerprint> {
 /// computer written down by hand here was trusted by hand. Nothing when
 /// none of the ways in names it any more, which only happens when the
 /// list moved between the knock and this question.
-pub fn recognised(machine: &Machine, peer: Fingerprint) -> Option<Visitor> {
+///
+/// `from` is where it really speaks from. A neighbour is trusted for its
+/// network, so it has to be there, and not merely to have said so: what
+/// an announcement names is whatever its author liked. One the server
+/// presented is judged by its ticket.
+pub fn recognised(machine: &Machine, peer: Fingerprint, from: SocketAddr) -> Option<Visitor> {
     let written = authorized::read(&paths::authorized_devices()).unwrap_or_default();
-    if written.contains(&peer) || met_on_a_trusted_network(machine).contains(&peer) {
+    if written.contains(&peer) || is_a_trusted_neighbour(machine, peer, from) {
         return Some(Visitor::Trusted);
     }
     match machine.account.admitted_under(peer)? {
         Grant::Owner => (!machine.account.was_revoked(peer)).then_some(Visitor::OfTheAccount),
         Grant::Share { id } => Some(Visitor::Contact { share: id }),
     }
+}
+
+fn is_a_trusted_neighbour(machine: &Machine, peer: Fingerprint, from: SocketAddr) -> bool {
+    !is_card(from)
+        && machine.remembered.trust_local_network()
+        && machine
+            .neighbours
+            .peers()
+            .iter()
+            .any(|known| known.fingerprint == peer)
+        && Networks::read().is_ok_and(|networks| networks.private_towards(from.ip().to_canonical()))
 }
 
 /// What a visitor may do right now.
@@ -243,6 +290,31 @@ mod tests {
         let mut reader = ControlReader::<ToEngine>::new();
         reader.feed(bytes);
         reader.map(Result::unwrap).collect()
+    }
+
+    #[test]
+    fn a_neighbour_is_trusted_only_on_a_network_of_the_owners() {
+        let peer = |seed: u8, name: &str, address: &str| {
+            let address: IpAddr = address.parse().unwrap();
+            Peer {
+                name: name.to_string(),
+                fingerprint: Fingerprint::from([seed; 32]),
+                address,
+                addresses: vec![address],
+                port: 47000,
+                round_trip: None,
+            }
+        };
+        let home: IpAddr = "192.168.1.20".parse().unwrap();
+        let met = Neighbours::sorted(
+            vec![
+                peer(1, "PC-SALON", "192.168.1.20"),
+                peer(2, "PC-INCONNU", "172.16.0.9"),
+            ],
+            |address| address == home,
+        );
+        assert_eq!(met.trusted, [Fingerprint::from([1; 32])]);
+        assert_eq!(met.kept_out, ["PC-INCONNU"]);
     }
 
     fn key() -> ToEngine {

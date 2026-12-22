@@ -601,54 +601,28 @@ fn lay_the_firewall(program: &std::path::Path, log: Option<&Log>) {
 
 /// Says how Windows classes each network this computer is on.
 ///
-/// The one thing that decides whether two ZyrDesk ever find each other
-/// and that nothing in the product could see: on a network classed
-/// public, Windows cuts discovery whatever the firewall rules say, and a
-/// laptop on Wi-Fi inherits that classing without being asked. Written
-/// down here so a journal answers the question instead of costing
-/// another evening and another command.
+/// What decides whether a computer met there is trusted, and nothing on
+/// the screen shows it: a laptop on Wi-Fi inherits « public » without
+/// being asked. Written down here so a journal answers the question
+/// instead of costing another evening.
 ///
-/// On a thread of its own, and never waited for: this asks Windows
-/// through a program of its own, which is slow to start and has no
-/// business holding up a service.
+/// On a thread of its own, and never waited for: Windows answers through
+/// a service of its own, which may still be starting.
 fn say_how_the_networks_are_classed(log: &Log) {
     let log = log.clone();
-    std::thread::spawn(move || {
-        let said = asked_of_windows(
-            "Get-NetConnectionProfile | ForEach-Object { $_.InterfaceAlias + ': ' + $_.NetworkCategory }",
-        )
-        .unwrap_or_default();
-        let classed: Vec<&str> = said
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect();
-        // No answer is itself an answer: without this line, there would
-        // be no telling "Windows said nothing" from "the service is too
-        // old to ask for it".
-        if classed.is_empty() {
-            log.write("Windows did not say how it classes these networks");
-            return;
+    std::thread::spawn(move || match zyr_system::Networks::read() {
+        Ok(networks) if networks.iter().next().is_none() => {
+            log.write("Windows classes no network of this computer");
         }
-        for line in classed {
-            log.write(&format!("network {line}"));
+        Ok(networks) => {
+            for network in networks.iter() {
+                log.write(&format!("network {network}"));
+            }
         }
+        Err(e) => log.write(&format!(
+            "Windows did not say how it classes these networks: {e}"
+        )),
     });
-}
-
-/// Runs one question through Windows' own shell, quietly.
-fn asked_of_windows(question: &str) -> Option<String> {
-    use std::os::windows::process::CommandExt;
-
-    let said = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", question])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    if !said.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&said.stdout).into_owned())
 }
 
 /// Adds one rule, bound to this program alone.

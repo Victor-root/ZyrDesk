@@ -5241,6 +5241,18 @@ Un VPN entre deux ordinateurs du même bureau répond presque aussi vite que le 
 
 **Le reste.** Un tube local attend le signal de fin d'une opération avant d'en commencer une autre. Une session finie pendant une coupure du serveur lui est dite au retour. Le serveur ne compte une absence que depuis la dernière. La liste des adresses à essayer fait de la place aux nouvelles. Verr. Num et Pause envoyés par un clavier à l'écran sont aussi distingués. Un bouton flottant caché le reste au retour de l'image. Ce qui empêche la fenêtre de démarrer est toujours écrit dans le journal.
 
+## D352. La confiance s'arrête aux réseaux « privés » de Windows (2026-12-22, pendant MZ)
+
+> Tranche ce que [D350](#d350-rien-de-ce-qui-vient-dinternet-nest-pris-pour-un-voisin-2026-12-22-pendant-mz) laissait à choisir, sur décision de Victor. Restreint [D17](#d17-sur-un-réseau-local-plus-rien-à-recopier-ni-à-taper-2026-08-18-pendant-m4).
+
+**Le constat.** « Ordinateurs du réseau local » laissait entrer, sans rien demander, tout ZyrDesk présent sur le même réseau. Chez soi, c'est le but. Sur le Wi-Fi d'un hôtel ou d'un café, c'est n'importe qui.
+
+**Ce qui est fait.** Un voisin n'est admis que si l'on arrive à lui par un réseau que Windows classe « privé », ou celui d'une entreprise. Un réseau « public », ou que Windows ne connaît pas, ne donne confiance à personne. C'est regardé deux fois : quand la liste des admis est refaite, puis à l'arrivée, à l'adresse d'où l'ordinateur parle vraiment, puisqu'une annonce peut nommer n'importe laquelle. Windows répond lui-même, par sa propre interface (`zyr-system`, `networks.rs`) ; le PowerShell que le service lançait à chaque démarrage pour le demander disparaît.
+
+**Ce que ça ne change pas.** Le compte, les partages et les ordinateurs ajoutés à la main entrent comme avant, sur tous les réseaux. Un ordinateur s'affiche toujours à l'écran, quel que soit le réseau.
+
+**Ce qui se voit.** Un réseau de la maison classé « public », ou un VPN que Windows classe ainsi, ne donne plus la confiance : il se passe en « privé » dans les réglages de Windows. Le journal du service le dit : « ... is on a network Windows does not class as private », et une ligne « network » par réseau au démarrage.
+
 ## Décisions ouvertes (défauts proposés, à confirmer avant le jalon concerné)
 
 - O1 (avant M5). Concurrence de sessions : défaut = 1 spectateur entrant actif avec reprise possible (takeover), plusieurs sessions sortantes autorisées.

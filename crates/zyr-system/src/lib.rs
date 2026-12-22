@@ -50,6 +50,7 @@ mod leaving;
 mod machine;
 #[cfg(windows)]
 mod neighbour;
+mod networks;
 #[cfg(windows)]
 mod onscreen;
 #[cfg(windows)]
@@ -95,6 +96,7 @@ pub use leaving::leaving;
 pub use machine::{Card, Machine, Source, Windows};
 #[cfg(windows)]
 pub use neighbour::card_of;
+pub use networks::{Class, Network, Networks};
 #[cfg(windows)]
 pub use onscreen::{
     SessionProcess, errand, errand_code, lock_this_desktop, runs_in, session_on_screen,

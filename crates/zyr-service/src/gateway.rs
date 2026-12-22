@@ -54,7 +54,7 @@ use crate::engine::{Engine, Film};
 use crate::machine::{Door, Machine};
 use crate::said::{self, Said};
 use crate::screen::{Call, Own};
-use crate::visitor::{self, Allowed, Visitor};
+use crate::visitor::{self, Allowed, Neighbours, Visitor};
 
 /// What this module's lines are filed under.
 const TAG: &str = "gateway";
@@ -984,7 +984,11 @@ impl Gateway {
         let identity =
             Identity::load_or_create(&paths::identity_dir()).map_err(io::Error::other)?;
         let list = paths::authorized_devices();
-        let starting = let_in(authorized::read(&list)?, &machine);
+        let starting = let_in(
+            authorized::read(&list)?,
+            Neighbours::met(&machine).trusted,
+            &machine,
+        );
         let allowed: AllowedPeers = starting.iter().copied().collect();
         if starting.is_empty() {
             log.write(
@@ -1233,7 +1237,7 @@ async fn one_session(
     log: Log,
 ) {
     let from = connection.remote_address();
-    let Some(allowed) = whoever_came(&connection, &door.machine, &log) else {
+    let Some(allowed) = whoever_came(&connection, &door.machine, &log).await else {
         connection.close();
         return;
     };
@@ -1381,10 +1385,17 @@ async fn one_session(
 /// What the computer that came in may do here, and for a contact, the
 /// watch that sends it away once its computer is no longer lent to it.
 /// Nothing for a computer none of the ways in names any more.
-fn whoever_came(connection: &Connection, machine: &Machine, log: &Log) -> Option<Allowed> {
+async fn whoever_came(connection: &Connection, machine: &Machine, log: &Log) -> Option<Allowed> {
     let from = connection.remote_address();
     let peer = connection.peer_fingerprint();
-    let visitor = peer.and_then(|peer| visitor::recognised(machine, peer));
+    // Apart: Windows is asked about its networks, and this thread carries
+    // the packets of whatever session is open.
+    let asked = machine.clone();
+    let visitor = tokio::task::spawn_blocking(move || {
+        peer.and_then(|peer| visitor::recognised(&asked, peer, from))
+    })
+    .await
+    .unwrap_or_default();
     match visitor {
         Some(Visitor::Trusted) => Some(Allowed::everything()),
         Some(Visitor::OfTheAccount) => {
@@ -1690,13 +1701,27 @@ async fn keep_the_list_fresh(
 ) {
     let mut reported: Option<String> = None;
     let mut known = starting;
+    let mut kept_out: Vec<String> = Vec::new();
     loop {
         match authorized::read(&list) {
             Ok(written) => {
                 if reported.take().is_some() {
                     log.write("authorised devices readable again");
                 }
-                let now = let_in(written, &machine);
+                let asked = machine.clone();
+                let met = tokio::task::spawn_blocking(move || Neighbours::met(&asked))
+                    .await
+                    .unwrap_or_default();
+                if met.kept_out != kept_out {
+                    for name in met.kept_out.iter().filter(|name| !kept_out.contains(name)) {
+                        log.write(&format!(
+                            "{name} is on a network Windows does not class as private: it is not \
+                             let in as a neighbour"
+                        ));
+                    }
+                    kept_out = met.kept_out;
+                }
+                let now = let_in(written, met.trusted, &machine);
                 for said in apart(&known, &now) {
                     log.write(&said);
                 }
@@ -1741,19 +1766,16 @@ fn apart(before: &[Fingerprint], now: &[Fingerprint]) -> Vec<String> {
 
 /// Everyone this computer lets in.
 ///
-/// The devices written down, plus the ZyrDesk announcing themselves on
-/// this local network when it is trusted, plus the computers the server
+/// The devices written down, plus the ZyrDesk `met` on this local network
+/// when it is trusted, plus the computers the server
 /// of the account presented with a ticket, for as long as the ticket
 /// lives. The trust of the network spares anyone carrying a fingerprint
 /// from one computer to the other, and it covers exactly what the
 /// network already carries: a machine that can speak on it. Nothing
 /// arriving from outside it is let in that way; across the Internet, the
 /// account's ticket is what lets a computer in.
-fn let_in(written: Vec<Fingerprint>, machine: &Machine) -> Vec<Fingerprint> {
-    joined(
-        joined(written, visitor::met_on_a_trusted_network(machine)),
-        machine.account.admitted(),
-    )
+fn let_in(written: Vec<Fingerprint>, met: Vec<Fingerprint>, machine: &Machine) -> Vec<Fingerprint> {
+    joined(joined(written, met), machine.account.admitted())
 }
 
 /// Two lists of fingerprints as one, without repeats.
@@ -1848,7 +1870,11 @@ mod tests {
 
         // Nothing the network announces may come in any more: that is
         // the only effect expected of this switch.
-        let devices = let_in(vec![fingerprint(1)], &machine);
+        let devices = let_in(
+            vec![fingerprint(1)],
+            Neighbours::met(&machine).trusted,
+            &machine,
+        );
         assert_eq!(devices, vec![fingerprint(1)]);
 
         let _ = std::fs::remove_dir_all(&folder);
@@ -1868,7 +1894,11 @@ mod tests {
             zyr_broker::Grant::Owner,
         );
 
-        let devices = let_in(vec![fingerprint(1)], &machine);
+        let devices = let_in(
+            vec![fingerprint(1)],
+            Neighbours::met(&machine).trusted,
+            &machine,
+        );
         assert_eq!(devices, vec![fingerprint(1), fingerprint(2)]);
 
         let _ = std::fs::remove_dir_all(&folder);

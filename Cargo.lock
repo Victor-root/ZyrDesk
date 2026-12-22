@@ -3240,6 +3240,7 @@ dependencies = [
 name = "zyr-system"
 version = "0.1.0"
 dependencies = [
+ "windows",
  "windows-sys 0.61.2",
  "zyr-proto",
  "zyr-win32",
