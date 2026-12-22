@@ -24,7 +24,7 @@ Principe directeur : le serveur met en relation, il ne peut pas espionner. Les c
 
 Le service admet, en plus de cette liste, les ZyrDesk qui s'annoncent sur le réseau local. Un interrupteur des réglages le décide, activé par défaut, et l'état s'affiche dans le journal comme sur l'écran d'accueil.
 
-Ce que cela suppose : que le réseau local soit celui de son propriétaire. C'est la même hypothèse que celle de la découverte mDNS elle-même, et que celle de l'imprimante ou du partage de fichiers de la même machine. Ce que cela n'ouvre pas : rien qui vienne d'ailleurs que du réseau local. Seule une machine capable de parler sur ce réseau peut s'y annoncer, et une annonce ne donne accès qu'à ce que l'accès distant laisse passer par ailleurs.
+Ce que cela suppose : que le réseau local soit celui de son propriétaire. C'est la même hypothèse que celle de la découverte mDNS elle-même, et que celle de l'imprimante ou du partage de fichiers de la même machine. Ce que cela n'ouvre pas : rien qui vienne d'ailleurs que du réseau local. Les annonces ne s'écoutent qu'en IPv4 et depuis les réseaux de cet ordinateur, l'appel direct que depuis des adresses privées, VPN compris, et ce qui vient d'Internet est ignoré ([D350](DECISIONS.md)). Sur un réseau qui n'est pas à soi, l'interrupteur se coupe. Seule une machine capable de parler sur ce réseau peut s'y annoncer, et une annonce ne donne accès qu'à ce que l'accès distant laisse passer par ailleurs.
 
 Ce que cela remplace : l'obligation de recopier une empreinte de soixante-quatre caractères d'un ordinateur à l'autre avant la première session. Cette étape n'apportait aucune garantie que le réseau local ne donnait pas déjà, et elle coûtait à chaque installation.
 

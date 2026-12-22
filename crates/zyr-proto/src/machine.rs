@@ -6,7 +6,7 @@
 //! the same machine answering to two names.
 
 use std::fmt;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 
 /// One place this computer answers at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +46,33 @@ impl Address {
             .filter(|address| *address != self.address)
             .collect()
     }
+}
+
+/// Whether that address belongs to a network of this computer's owner, as
+/// far as an address can say.
+///
+/// One nobody can hold on the Internet, those of a home, of an office and
+/// of the private networks people build across it, a VPN's among them; or
+/// one of a network a card of this computer is on, for the VPNs that use
+/// public numbers of their own. Anything else came from the Internet,
+/// through a port somebody opened on their box.
+pub fn is_on_a_network_of_ours(from: IpAddr, cards: &[Address]) -> bool {
+    let from = match from.to_canonical() {
+        IpAddr::V4(from) => from,
+        IpAddr::V6(from) => {
+            return from.is_loopback() || from.is_unique_local() || from.is_unicast_link_local();
+        }
+    };
+    // 100.64.0.0/10, which Tailscale and others hand out.
+    let shared = u32::from(from) >> 22 == u32::from(Ipv4Addr::new(100, 64, 0, 0)) >> 22;
+    from.is_private()
+        || from.is_link_local()
+        || from.is_loopback()
+        || shared
+        || cards.iter().any(|card| {
+            let mask = u32::from(card.netmask);
+            mask != 0 && u32::from(card.address) & mask == u32::from(from) & mask
+        })
 }
 
 impl fmt::Display for Address {
@@ -159,6 +186,52 @@ mod tests {
     #[test]
     fn a_machine_always_has_a_name_to_show() {
         assert!(!name().is_empty());
+    }
+
+    #[test]
+    fn a_network_of_ours_is_told_from_the_internet() {
+        let card = |address: &str, netmask: &str| Address {
+            interface: "Ethernet".to_string(),
+            address: address.parse().unwrap(),
+            netmask: netmask.parse().unwrap(),
+            broadcast: None,
+        };
+        // A VPN that numbers its computers as it pleases, and one that
+        // gives this computer an address and no network.
+        let cards = [
+            card("25.10.20.30", "255.0.0.0"),
+            card("203.0.113.9", "255.255.255.255"),
+        ];
+        let ours = |from: &str| is_on_a_network_of_ours(from.parse().unwrap(), &cards);
+        for near in [
+            "192.168.1.20",
+            "10.8.0.2",
+            "172.20.0.4",
+            "169.254.3.4",
+            "100.101.102.103",
+            "25.200.1.2",
+            "::ffff:192.168.1.20",
+            "fe80::1",
+            "fd00::1",
+        ] {
+            assert!(ours(near), "{near}");
+        }
+        for far in [
+            "203.0.113.10",
+            "8.8.8.8",
+            "100.128.0.1",
+            "172.32.0.1",
+            "::ffff:8.8.8.8",
+            "2001:db8::1",
+        ] {
+            assert!(!ours(far), "{far}");
+        }
+        // A card with no mask is a network of nobody, not of everybody.
+        let unmasked = [card("10.0.0.5", "0.0.0.0")];
+        assert!(!is_on_a_network_of_ours(
+            "8.8.8.8".parse().unwrap(),
+            &unmasked
+        ));
     }
 
     #[test]

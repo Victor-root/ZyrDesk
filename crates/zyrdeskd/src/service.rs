@@ -540,11 +540,22 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// card and a wireless one. Leaving either of the last two closed does
 /// not break a session, it stops the other computer from ever appearing,
 /// which looks exactly like a product that does not work.
-const OPENINGS: [(&str, u16); 3] = [
-    ("ZyrDesk (tunnel)", zyr_proto::net::TUNNEL_PORT),
-    ("ZyrDesk (réseau local)", zyr_lan::PORT),
-    ("ZyrDesk (voisinage)", zyr_lan::CALLING_PORT),
+///
+/// Each with who may knock. mDNS never leaves the network it is spoken
+/// on, and what is heard there is trusted: many computers are reached
+/// straight from the Internet by IPv6, and nothing of it may come in by
+/// that door. The calls also cross the private networks people build
+/// themselves, which Windows does not count as local: who is heard there
+/// is decided by the one listening.
+const OPENINGS: [(&str, u16, &str); 3] = [
+    ("ZyrDesk (tunnel)", zyr_proto::net::TUNNEL_PORT, ANYBODY),
+    ("ZyrDesk (réseau local)", zyr_lan::PORT, THIS_NETWORK),
+    ("ZyrDesk (voisinage)", zyr_lan::CALLING_PORT, ANYBODY),
 ];
+
+/// What Windows calls everyone, and the networks its cards are on.
+const ANYBODY: &str = "any";
+const THIS_NETWORK: &str = "localsubnet";
 
 /// Rules an earlier version laid, which nothing needs any more.
 ///
@@ -575,9 +586,9 @@ fn lay_the_firewall(program: &std::path::Path, log: Option<&Log>) {
     if let Some(log) = log {
         log.write(&format!("firewall rules laid for {}", program.display()));
     }
-    for (rule, port) in OPENINGS {
+    for (rule, port, from) in OPENINGS {
         let _ = netsh(&["delete", "rule", &format!("name={rule}")]);
-        told(log, rule, port, add_rule(rule, port, program));
+        told(log, rule, port, add_rule(rule, port, from, program));
     }
     for rule in LEFT_BEHIND {
         if let (Ok(true), Some(log)) = (netsh(&["delete", "rule", &format!("name={rule}")]), log) {
@@ -641,7 +652,7 @@ fn asked_of_windows(question: &str) -> Option<String> {
 }
 
 /// Adds one rule, bound to this program alone.
-fn add_rule(rule: &str, port: u16, program: &std::path::Path) -> std::io::Result<bool> {
+fn add_rule(rule: &str, port: u16, from: &str, program: &std::path::Path) -> std::io::Result<bool> {
     netsh(&[
         "add",
         "rule",
@@ -650,6 +661,7 @@ fn add_rule(rule: &str, port: u16, program: &std::path::Path) -> std::io::Result
         "action=allow",
         "protocol=UDP",
         &format!("localport={port}"),
+        &format!("remoteip={from}"),
         &format!("program={}", program.display()),
         &format!("description={DESCRIPTION}"),
     ])
@@ -741,7 +753,7 @@ pub fn uninstall() -> ServiceResult<()> {
 
     // What was opened is closed again: a rule left behind would point at
     // a program that no longer runs.
-    for (rule, _) in OPENINGS {
+    for (rule, _, _) in OPENINGS {
         let _ = netsh(&["delete", "rule", &format!("name={rule}")]);
     }
     for rule in LEFT_BEHIND {

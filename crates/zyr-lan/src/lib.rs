@@ -21,7 +21,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use mdns_sd::{DaemonEvent, ServiceDaemon, ServiceEvent, ServiceInfo};
+use mdns_sd::{DaemonEvent, IfKind, ServiceDaemon, ServiceEvent, ServiceInfo};
 use zyr_proto::fingerprint::Fingerprint;
 use zyr_proto::net::TUNNEL_PORT;
 
@@ -62,6 +62,14 @@ const NAME_KEY: &str = "nom";
 /// must not take the card off the screen and put it back.
 const FORGET_AFTER: Duration = Duration::from_secs(12);
 
+/// Most computers kept on the list, and most addresses kept of one.
+///
+/// Far more than any house or office holds. What is said on a network
+/// costs whoever says it nothing, and a list without an end is this
+/// service's memory in the hands of anybody there.
+const MOST_KNOWN: usize = 256;
+const MOST_ADDRESSES: usize = 32;
+
 /// A ZyrDesk found on the local network.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Peer {
@@ -89,7 +97,17 @@ pub struct Peer {
 
 /// Everything found so far, forgotten when it stops answering.
 #[derive(Clone, Default)]
-pub struct Found(Arc<Mutex<HashMap<Fingerprint, (Peer, Instant)>>>);
+pub struct Found(Arc<Mutex<HashMap<Fingerprint, Known>>>);
+
+/// A computer on the list.
+struct Known {
+    peer: Peer,
+    /// When it was last heard from.
+    seen: Instant,
+    /// Whether it was heard at the address it is reached at, rather than
+    /// that address merely being one it named.
+    heard_there: bool,
+}
 
 impl Found {
     pub fn new() -> Self {
@@ -103,8 +121,8 @@ impl Found {
 
     fn seen_at(&self, now: Instant) -> Vec<Peer> {
         let mut found = self.0.lock().expect("found peers");
-        found.retain(|_, (_, seen)| now.duration_since(*seen) < FORGET_AFTER);
-        let mut peers: Vec<Peer> = found.values().map(|(peer, _)| peer.clone()).collect();
+        found.retain(|_, known| now.duration_since(known.seen) < FORGET_AFTER);
+        let mut peers: Vec<Peer> = found.values().map(|known| known.peer.clone()).collect();
         // Sorted by name: a card that changes place at every refresh
         // is unbearable to use, and nothing in the order of arrival
         // means anything at all.
@@ -112,7 +130,21 @@ impl Found {
         peers
     }
 
-    /// Writes a computer down. `true` when it was not already there.
+    /// Where to ask each computer of the list whether it is still there:
+    /// where it was heard, or everywhere it named until it was.
+    fn to_ask(&self) -> Vec<IpAddr> {
+        let found = self.0.lock().expect("found peers");
+        found
+            .values()
+            .flat_map(|known| match known.heard_there {
+                true => vec![known.peer.address],
+                false => known.peer.addresses.clone(),
+            })
+            .collect()
+    }
+
+    /// Writes down a computer that announced itself, and the addresses it
+    /// named. `true` when it was not already there.
     ///
     /// A machine re-announces itself for as long as it runs, so only the
     /// first time is worth telling anyone about.
@@ -125,19 +157,47 @@ impl Found {
     /// card leads to. All of them are kept, and the one worth using is
     /// found by trying, not by guessing.
     fn note(&self, peer: Peer, now: Instant) -> bool {
+        self.write_down(peer, now, false)
+    }
+
+    /// The same, for a computer heard at the address it carries. That one
+    /// is a way there for certain, where an announcement names them all
+    /// alike, an adapter nobody else can reach among them: it is the one
+    /// kept from then on.
+    fn note_heard(&self, peer: Peer, now: Instant) -> bool {
+        self.write_down(peer, now, true)
+    }
+
+    fn write_down(&self, peer: Peer, now: Instant, heard_there: bool) -> bool {
         let mut found = self.0.lock().expect("found peers");
-        let Some((known, seen)) = found.get_mut(&peer.fingerprint) else {
-            found.insert(peer.fingerprint, (peer, now));
+        let room = found.len() < MOST_KNOWN;
+        let Some(written) = found.get_mut(&peer.fingerprint) else {
+            if !room {
+                return false;
+            }
+            found.insert(
+                peer.fingerprint,
+                Known {
+                    peer,
+                    seen: now,
+                    heard_there,
+                },
+            );
             return true;
         };
-        *seen = now;
+        written.seen = now;
+        let known = &mut written.peer;
+        if heard_there && !written.heard_there {
+            known.address = peer.address;
+            written.heard_there = true;
+        }
         known.name = peer.name;
         known.port = peer.port;
         if let Some(measured) = peer.round_trip {
             known.round_trip = Some(settled(known.round_trip, measured));
         }
         for address in peer.addresses {
-            if !known.addresses.contains(&address) {
+            if known.addresses.len() < MOST_ADDRESSES && !known.addresses.contains(&address) {
                 known.addresses.push(address);
             }
         }
@@ -160,8 +220,8 @@ impl Found {
         let mut found = self.0.lock().expect("found peers");
         let gone = found
             .get(&fingerprint)
-            .filter(|(peer, _)| peer.addresses.contains(&from))
-            .map(|(peer, _)| peer.name.clone())?;
+            .filter(|known| known.peer.addresses.contains(&from))
+            .map(|known| known.peer.name.clone())?;
         found.remove(&fingerprint);
         Some(gone)
     }
@@ -174,9 +234,9 @@ impl Found {
         let mut found = self.0.lock().expect("found peers");
         let gone = found
             .values()
-            .find(|(peer, _)| announced_as(&peer.fingerprint) == name)
-            .map(|(peer, _)| peer.name.clone())?;
-        found.retain(|_, (peer, _)| announced_as(&peer.fingerprint) != name);
+            .find(|known| announced_as(&known.peer.fingerprint) == name)
+            .map(|known| known.peer.name.clone())?;
+        found.retain(|_, known| announced_as(&known.peer.fingerprint) != name);
         Some(gone)
     }
 }
@@ -199,10 +259,20 @@ fn settled(before: Option<Duration>, measured: Duration) -> Duration {
 ///
 /// The fingerprint rather than the machine name: two computers may well
 /// be called the same thing, and mDNS needs the name to be unique. What
-/// a person reads travels in the record's fields instead.
+/// a person reads travels in the record's fields instead, and so does the
+/// whole fingerprint.
+///
+/// Its first half alone: one word of such a name holds sixty-three
+/// letters, and a fingerprint is sixty-four. Announced whole, it was a
+/// message no computer could read, and none was ever found this way.
 fn announced_as(fingerprint: &Fingerprint) -> String {
-    fingerprint.to_string()
+    let mut name = fingerprint.to_string();
+    name.truncate(ANNOUNCED_LETTERS);
+    name
 }
+
+/// Letters of a fingerprint a computer is announced under.
+const ANNOUNCED_LETTERS: usize = 32;
 
 /// The announcement and the search, for as long as this is held.
 ///
@@ -234,6 +304,13 @@ impl Neighbourhood {
         noticed: impl Fn(&str) + Send + Sync + 'static,
     ) -> Result<Self, mdns_sd::Error> {
         let daemon = ServiceDaemon::new()?;
+        // By IPv4 alone. Whoever is heard is taken for a neighbour, and
+        // the library does not say where a word came from: by IPv6, many
+        // computers are reached from the whole Internet, where the box of
+        // a home has always kept IPv4 to itself.
+        // Nor within this computer, whose own address would be named to
+        // the others as a way to it.
+        daemon.disable_interface(vec![IfKind::IPv6, IfKind::LoopbackV4, IfKind::LoopbackV6])?;
         let instance = announced_as(&fingerprint);
         let noticed = Arc::new(noticed);
 
@@ -428,6 +505,7 @@ fn read(info: &mdns_sd::ResolvedService) -> Option<Peer> {
         info.addresses
             .iter()
             .map(|scoped| scoped.to_ip_addr())
+            .filter(|address| leads_somewhere(*address))
             .collect(),
     );
     Some(Peer {
@@ -438,6 +516,15 @@ fn read(info: &mdns_sd::ResolvedService) -> Option<Peer> {
         port: info.port,
         round_trip: None,
     })
+}
+
+/// Whether an address another computer named can lead to it from here.
+///
+/// Its own loopback leads back to this computer, and an IPv6 address of
+/// one card alone means nothing without saying which card.
+fn leads_somewhere(address: IpAddr) -> bool {
+    let of_one_card = matches!(address, IpAddr::V6(address) if address.is_unicast_link_local());
+    !(address.is_loopback() || address.is_unspecified() || address.is_multicast() || of_one_card)
 }
 
 /// Puts the addresses a computer announced into a settled order.
@@ -502,6 +589,86 @@ mod tests {
             port: TUNNEL_PORT,
             round_trip: None,
         }
+    }
+
+    #[test]
+    fn a_crowd_of_strangers_does_not_fill_the_list_for_ever() {
+        let found = Found::new();
+        let now = Instant::now();
+        let stranger = |number: usize| Peer {
+            fingerprint: format!("{number:064x}").parse().unwrap(),
+            ..peer(1, "PC")
+        };
+        for number in 0..MOST_KNOWN {
+            assert!(found.note(stranger(number), now));
+        }
+        assert!(!found.note(stranger(MOST_KNOWN), now));
+        assert_eq!(found.seen_at(now).len(), MOST_KNOWN);
+        // Those known go on being heard, and room comes back with those
+        // who leave.
+        let mut talkative = stranger(0);
+        talkative.addresses = (0..100u8).map(|last| [10, 0, 0, last].into()).collect();
+        assert!(!found.note(talkative, now));
+        assert!(
+            found
+                .seen_at(now)
+                .iter()
+                .all(|peer| peer.addresses.len() <= MOST_ADDRESSES)
+        );
+        assert!(found.seen_at(now + FORGET_AFTER).is_empty());
+        assert!(found.note(stranger(MOST_KNOWN), now));
+    }
+
+    #[test]
+    fn a_computer_is_announced_under_a_name_every_computer_can_read() {
+        // What one word of a name may hold, counted by the standard.
+        let word = 63;
+        let name = announced_as(&fingerprint(1));
+        assert!(name.len() <= word, "{name}");
+        assert!(fingerprint(1).to_string().starts_with(&name));
+        assert_ne!(name, announced_as(&fingerprint(2)));
+    }
+
+    #[test]
+    fn an_address_that_leads_back_here_or_nowhere_is_not_a_way_there() {
+        let leads = |address: &str| leads_somewhere(address.parse().unwrap());
+        for nowhere in ["127.0.0.1", "::1", "0.0.0.0", "224.0.0.251", "fe80::1"] {
+            assert!(!leads(nowhere), "{nowhere}");
+        }
+        for there in ["192.168.1.20", "10.8.0.2", "2001:db8::1"] {
+            assert!(leads(there), "{there}");
+        }
+    }
+
+    #[test]
+    fn where_a_computer_is_heard_wins_over_where_it_says_it_is() {
+        let found = Found::new();
+        let now = Instant::now();
+        let named: Vec<IpAddr> = ["192.168.1.20", "192.168.56.1"]
+            .iter()
+            .map(|address| address.parse().unwrap())
+            .collect();
+        // Announced with an adapter of its own first, which nobody else
+        // reaches: both are asked.
+        found.note(
+            Peer {
+                addresses: vec![named[1], named[0]],
+                ..at(1, "PC-BUREAU", "192.168.56.1")
+            },
+            now,
+        );
+        let mut asked = found.to_ask();
+        asked.sort();
+        assert_eq!(asked, named);
+        // It answers from the other: that one is kept, and asked alone.
+        found.note_heard(at(1, "PC-BUREAU", "192.168.1.20"), now);
+        assert_eq!(found.peers()[0].address, named[0]);
+        assert_eq!(found.to_ask(), [named[0]]);
+        // And neither a further announcement nor an answer by another way
+        // moves it.
+        found.note(at(1, "PC-BUREAU", "192.168.56.1"), now);
+        found.note_heard(at(1, "PC-BUREAU", "10.8.0.2"), now);
+        assert_eq!(found.peers()[0].address, named[0]);
     }
 
     #[test]

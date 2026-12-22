@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use zyr_proto::fingerprint::Fingerprint;
+use zyr_proto::machine::{Address, is_on_a_network_of_ours};
 use zyr_proto::net::TUNNEL_PORT;
 
 use crate::{Found, Peer};
@@ -180,16 +181,6 @@ fn read_addresses(field: &str) -> Vec<Ipv4Addr> {
         .collect()
 }
 
-/// Every address this computer answers at, and no more of them than are
-/// worth another computer's time.
-fn own_addresses() -> Vec<Ipv4Addr> {
-    zyr_proto::machine::addresses()
-        .into_iter()
-        .map(|card| card.address)
-        .take(MOST_OWN)
-        .collect()
-}
-
 /// What is said on this port.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Said {
@@ -330,7 +321,8 @@ pub fn start(
             called: None,
             swept: None,
             listed: Vec::new(),
-            mine: Vec::new(),
+            cards: Vec::new(),
+            outsider_said: false,
             asked: HashMap::new(),
         };
         while !watching.load(Ordering::Relaxed) {
@@ -363,14 +355,16 @@ struct Calls {
     /// list that only ever reports arrivals leaves the reader guessing
     /// when something went.
     listed: Vec<(Fingerprint, String)>,
-    /// Where this computer answers, as of the last round.
+    /// The cards this computer answers on, as of the last round.
     ///
     /// Read once a round rather than once a line said: it is a question
     /// to the system, and a machine being swept one address at a time
     /// answers a great many lines a second. Three seconds is also short
     /// enough that a card plugged in mid-session is named before anyone
     /// notices it was not.
-    mine: Vec<Ipv4Addr>,
+    cards: Vec<Address>,
+    /// Whether a call from the Internet was already said to be ignored.
+    outsider_said: bool,
     /// When each computer already known was last asked to its face, by
     /// the address it was asked at: its answer says how long the road
     /// there and back takes, which is the delay its card shows. Only
@@ -386,7 +380,7 @@ impl Calls {
         let now = Instant::now();
         if self.called.is_none_or(|last| now >= last + ROUND) {
             self.called = Some(now);
-            self.mine = own_addresses();
+            self.cards = zyr_proto::machine::addresses();
             self.call_out(now);
         }
         self.listen();
@@ -405,9 +399,9 @@ impl Calls {
         // otherwise leave a computer on the screen until it timed out,
         // and one that stopped answering has to fall off it quickly.
         self.asked.clear();
-        for peer in &around {
-            self.say(&question, SocketAddr::new(peer.address, PORT));
-            self.asked.insert(peer.address, Instant::now());
+        for address in self.found.to_ask() {
+            self.say(&question, SocketAddr::new(address, PORT));
+            self.asked.insert(address, Instant::now());
         }
         self.say_who_came_and_went(&around);
 
@@ -416,7 +410,7 @@ impl Calls {
             self.swept = Some(now);
         }
 
-        for card in zyr_proto::machine::addresses() {
+        for card in &self.cards {
             if let Some(everyone) = card.broadcast {
                 self.say(&question, SocketAddr::from((everyone, PORT)));
             }
@@ -470,6 +464,19 @@ impl Calls {
             // since the next turn will try again in half a second.
             Err(_) => return,
         };
+        // Being heard here is being trusted, where this computer trusts
+        // its network: nobody is heard from beyond it, nor told what this
+        // computer is called.
+        if !is_on_a_network_of_ours(from.ip(), &self.cards) {
+            if !std::mem::replace(&mut self.outsider_said, true) {
+                (self.noticed)(&format!(
+                    "a call from {}, outside this computer's networks, is ignored, and so is any \
+                     other: UDP port {PORT} is open towards the Internet, which nothing here needs",
+                    from.ip()
+                ));
+            }
+            return;
+        }
         let Ok(line) = std::str::from_utf8(&room[..read]) else {
             return;
         };
@@ -509,7 +516,12 @@ impl Calls {
         Itself {
             port: TUNNEL_PORT,
             fingerprint: self.fingerprint,
-            addresses: self.mine.clone(),
+            addresses: self
+                .cards
+                .iter()
+                .map(|card| card.address)
+                .take(MOST_OWN)
+                .collect(),
             name: self.name.clone(),
         }
     }
@@ -546,7 +558,7 @@ impl Calls {
             round_trip,
         };
         let known = crate::named(&peer);
-        if self.found.note(peer, Instant::now()) {
+        if self.found.note_heard(peer, Instant::now()) {
             (self.noticed)(&format!("{known} answered a call on the local network"));
         }
     }
@@ -613,7 +625,8 @@ mod tests {
             called: None,
             swept: None,
             listed: Vec::new(),
-            mine: Vec::new(),
+            cards: Vec::new(),
+            outsider_said: false,
             asked: HashMap::new(),
         }
     }
@@ -898,10 +911,14 @@ mod tests {
         let list = Found::new();
         let mut asking = computer("PC-PORTABLE", 1, list.clone());
         let mut answering = computer("PC de Victor", 2, Found::new());
-        answering.mine = vec![
-            "192.168.1.20".parse().unwrap(),
-            "192.168.2.20".parse().unwrap(),
-        ];
+        answering.cards = ["192.168.1.20", "192.168.2.20"]
+            .map(|address| Address {
+                interface: "Ethernet".to_string(),
+                address: address.parse().unwrap(),
+                netmask: Ipv4Addr::new(255, 255, 255, 0),
+                broadcast: None,
+            })
+            .to_vec();
 
         let door = answering.socket.local_addr().unwrap();
         asking.say(

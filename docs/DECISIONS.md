@@ -5205,6 +5205,26 @@ Un VPN entre deux ordinateurs du même bureau répond presque aussi vite que le 
 
 **Ce qui n'est pas vérifié ici.** La façon de garder est essayée, le lancement dans la session de l'écran demande le service installé sous Windows. À regarder : le pointeur change de forme pendant une session, et un copier-coller passe dans les deux sens, texte, image et fichiers. Dans le journal, « reading it from the session that owns the screen » (étiquettes `pointer` et `clipboard`) une fois par session, et aucune ligne « what reads it has gone ». L'effet sur les à-coups est attendu, pas mesuré.
 
+## D349. La découverte par annonce n'avait jamais fonctionné (2026-12-22, pendant MZ)
+
+> Corrige [D17](#d17-sur-un-réseau-local-plus-rien-à-recopier-ni-à-taper-2026-08-18-pendant-m4), et le diagnostic de [D19](#d19-la-découverte-appelle-au-lieu-dattendre-dêtre-entendue-2026-08-19-pendant-m4), qui accusait les box.
+
+**Le constat.** Chaque ordinateur s'annonçait sous son empreinte entière, soit soixante-quatre lettres. Un nom d'annonce en porte soixante-trois au plus : le message partait, et aucun ordinateur ne pouvait le lire. Deux ZyrDesk annoncés sur la même machine ne se voyaient pas ; avec une lettre de moins, ils se voient en moins d'une seconde. C'est donc l'appel direct de D19, et lui seul, qui a toujours trouvé les ordinateurs. Les box qui laissent tomber ces annonces existent, mais rien ne dit que celle de l'époque en était.
+
+**Ce qui est fait.** Le nom d'annonce est la première moitié de l'empreinte ; l'empreinte entière voyage à côté, comme avant, et c'est toujours elle qui est vérifiée. Les deux chemins remplissent la même liste. Comme une annonce nomme toutes les adresses d'un ordinateur sans dire laquelle est joignable, toutes sont interrogées, et celle d'où il répond devient la sienne. Son adresse interne n'est plus nommée.
+
+**Ce qui se voit.** Un ordinateur du réseau apparaît plus vite, et sur les grands réseaux que l'appel direct ne parcourt pas. Dans le journal, « found ... on the local network », qui n'y était jamais.
+
+## D350. Rien de ce qui vient d'Internet n'est pris pour un voisin (2026-12-22, pendant MZ)
+
+> Tient la promesse de [D17](#d17-sur-un-réseau-local-plus-rien-à-recopier-ni-à-taper-2026-08-18-pendant-m4) : « rien venu d'ailleurs que du réseau local n'entre par là ». Le code ne la tenait pas.
+
+**Le constat.** « Faire confiance à mon réseau local » admet, sans rien demander, les ordinateurs entendus sur ce réseau. Mais rien ne vérifiait d'où venait ce qui était entendu. Deux ports écoutent, et l'un des deux aussi en IPv6, où beaucoup d'ordinateurs sont joignables directement depuis Internet quand la box ne filtre pas ce côté-là. Un seul message suffisait alors à un inconnu pour être tenu pour un voisin, et donc pour prendre la main sur cet ordinateur. Trouvé en lisant ; rien ne dit que cela ait servi à quelqu'un.
+
+**Ce qui est fait.** L'annonce ne se fait plus qu'en IPv4, et la règle du pare-feu de Windows ne laisse entrer sur son port que ce qui vient des réseaux de cet ordinateur. L'appel direct n'écoute que les adresses privées, celles des VPN comprises, et celles des réseaux de ses propres cartes ; le reste n'est ni noté ni même répondu, et le journal le dit une fois. La liste des voisins a une taille maximale.
+
+**Ce qui reste, et qui est un choix à faire.** Sur un réseau qui n'est pas à soi (hôtel, café, école), l'interrupteur activé admet toujours n'importe quel ordinateur présent qui s'annonce comme un ZyrDesk. C'est ce que D17 assumait. Ne faire confiance qu'aux réseaux que Windows classe « privés » le fermerait, au prix d'un réglage de Windows à corriger chez ceux dont le réseau de la maison est classé « public ».
+
 ## Décisions ouvertes (défauts proposés, à confirmer avant le jalon concerné)
 
 - O1 (avant M5). Concurrence de sessions : défaut = 1 spectateur entrant actif avec reprise possible (takeover), plusieurs sessions sortantes autorisées.
