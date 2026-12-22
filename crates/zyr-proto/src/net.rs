@@ -32,3 +32,21 @@ pub const EVERY_INTERFACE: IpAddr = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
 /// sits through by accident: a session that is really over is closed
 /// from the window, and the picture says it is frozen long before.
 pub const UNHEARD_LIMIT: Duration = Duration::from_secs(30);
+
+/// What the packets for an address leave this computer through, straightest
+/// first.
+///
+/// Two computers on one desk often have several roads between them, and
+/// a virtual one answers a probe about as fast as the cable it is laid
+/// over: which is which is told by the card, not by the time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum Leaving {
+    /// A real network card, or something nobody could name.
+    #[default]
+    Card,
+    /// A card the system made up: a virtual switch, or a VPN passing for
+    /// an Ethernet card.
+    Virtual,
+    /// A tunnel: the packets are wrapped up and sent somewhere else first.
+    Tunnel,
+}

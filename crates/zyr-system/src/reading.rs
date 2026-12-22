@@ -12,13 +12,10 @@ use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{FILETIME, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    GetBestInterfaceEx, GetIfEntry2, GetIpStatisticsEx, GetUdpStatisticsEx, MIB_IF_ROW2,
-    MIB_IPSTATS_LH, MIB_UDPSTATS,
+    GetIpStatisticsEx, GetUdpStatisticsEx, MIB_IPSTATS_LH, MIB_UDPSTATS,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
-use windows_sys::Win32::Networking::WinSock::{
-    AF_INET, AF_INET6, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6,
-};
+use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -315,39 +312,7 @@ fn ip() -> Option<Ip> {
 /// The card the routing table sends packets for that address through, and
 /// what it has carried.
 fn card_towards(peer: IpAddr) -> Option<Card> {
-    let mut index = 0u32;
-    let asked = match peer {
-        IpAddr::V4(address) => {
-            let mut to = SOCKADDR_IN {
-                sin_family: AF_INET,
-                ..SOCKADDR_IN::default()
-            };
-            to.sin_addr.S_un.S_addr = u32::from_ne_bytes(address.octets());
-            // SAFETY: an address of ours, of the size its family needs,
-            // and a slot of ours for the answer.
-            unsafe { GetBestInterfaceEx((&raw const to).cast::<SOCKADDR>(), &mut index) }
-        }
-        IpAddr::V6(address) => {
-            let mut to = SOCKADDR_IN6 {
-                sin6_family: AF_INET6,
-                ..SOCKADDR_IN6::default()
-            };
-            to.sin6_addr.u.Byte = address.octets();
-            // SAFETY: as above.
-            unsafe { GetBestInterfaceEx((&raw const to).cast::<SOCKADDR>(), &mut index) }
-        }
-    };
-    if asked != 0 {
-        return None;
-    }
-    let mut row = MIB_IF_ROW2 {
-        InterfaceIndex: index,
-        ..MIB_IF_ROW2::default()
-    };
-    // SAFETY: a row of ours, whose index says which card is meant.
-    if unsafe { GetIfEntry2(&mut row) } != 0 {
-        return None;
-    }
+    let row = crate::leaving::card_towards(peer)?;
     Some(Card {
         name: read_wide(&row.Alias),
         driver: read_wide(&row.Description),

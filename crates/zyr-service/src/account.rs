@@ -1422,6 +1422,7 @@ login_attempts_per_minute = 1000
                     let log = log.clone();
                     move |_, line: &str| log.write(line)
                 }),
+                Arc::new(zyr_system::leaving),
                 Marking::Ecn,
             )
             .unwrap();

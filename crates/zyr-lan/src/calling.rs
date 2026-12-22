@@ -73,10 +73,11 @@ const MOST: u32 = 256;
 /// Most addresses a computer names for itself.
 ///
 /// A machine with a stack of virtual adapters holds a great many, and
-/// each one named here is another door the far computer knocks on. What
-/// is worth saying fits in a handful, and what is said has to stay one
-/// small datagram.
-const MOST_OWN: usize = 8;
+/// they are named in the order of their numbers, which says nothing of
+/// which is the real card: enough of them that it is never the one left
+/// out, and few enough that what is said stays one small datagram, within
+/// what any version reads ([`LIMIT`]).
+const MOST_OWN: usize = 16;
 
 /// What stands in for a computer that named no address at all.
 ///

@@ -28,8 +28,7 @@ use zyr_proto::clipboard::Clip;
 use zyr_proto::fact::Fact;
 use zyr_proto::fingerprint::Fingerprint;
 use zyr_proto::log::Log;
-use zyr_proto::net::EVERY_INTERFACE;
-use zyr_proto::net::TUNNEL_PORT;
+use zyr_proto::net::{EVERY_INTERFACE, Leaving, TUNNEL_PORT};
 use zyr_proto::paths;
 use zyr_proto::session::WantedScreen;
 use zyr_system::still_running;
@@ -595,8 +594,9 @@ impl Ways {
                     let (how, line) = zyr_transport::room_said(&room);
                     said::into_the_journal(&self.log)(how, &line);
                 }
-                let (connection, took, through) =
-                    race(&endpoint, &candidates).await.map_err(|e| {
+                let (connection, took, through) = race(&endpoint, &candidates, zyr_system::leaving)
+                    .await
+                    .map_err(|e| {
                         Fact::new("reach.port_silent")
                             .with("host", host)
                             .with("port", TUNNEL_PORT)
@@ -623,6 +623,7 @@ impl Ways {
             SocketAddr::new(EVERY_INTERFACE, 0),
             identity.clone(),
             say.clone(),
+            Arc::new(zyr_system::leaving),
             marking,
         )
         .map_err(not_prepared)?;
@@ -1339,24 +1340,41 @@ async fn tell_the_player(
     }
 }
 
+/// The start a straight road has on a detour, when a computer is tried
+/// at several of its addresses.
+///
+/// Long enough for any computer on this network to have answered by its
+/// real card, a Wi-Fi one just woken included; short enough that one
+/// only reachable by a VPN is still reached in a moment.
+const HEAD_START: Duration = Duration::from_millis(400);
+
 /// Opens towards every address at once and keeps whichever answers
-/// first, dropping the rest.
+/// first, dropping the rest, the addresses a VPN leads to leaving a
+/// little later than the others.
 ///
 /// A computer on the same desk often has several addresses, and they are
-/// not worth the same at all: sixty milliseconds of latency between two
-/// computers on one desk is what a detour through a virtual adapter or a
-/// VPN costs, and no session survives that pleasantly.
+/// not worth the same at all. Two of them answer within a millisecond of
+/// each other, one by the cable and one by a VPN laid over it, and the
+/// session kept whichever won that toss, for as long as it lasted: every
+/// packet of the picture then went through something that wraps it up a
+/// second time.
 async fn race(
     endpoint: &TunnelEndpoint,
     candidates: &[SocketAddr],
+    leaving: impl Fn(IpAddr) -> Leaving,
 ) -> Result<(Connection, u128, SocketAddr), String> {
     let started = Instant::now();
     let mut refused = Vec::new();
+    let delays = delays(candidates, leaving);
     let won = first_to_answer(
         candidates.iter().copied(),
         |address| {
             let towards = endpoint.clone();
-            async move { towards.connect(address).await }
+            let delay = delays.get(&address).copied().unwrap_or_default();
+            async move {
+                tokio::time::sleep(delay).await;
+                towards.connect(address).await
+            }
         },
         |address, e| refused.push(format!("{address}: {e}")),
     )
@@ -1365,6 +1383,30 @@ async fn race(
         Some((address, connection)) => Ok((connection, started.elapsed().as_millis(), address)),
         None => Err(refused.join("; ")),
     }
+}
+
+/// How long each address waits before it is tried: nothing for the
+/// straightest there are, [`HEAD_START`] for the others.
+fn delays(
+    candidates: &[SocketAddr],
+    leaving: impl Fn(IpAddr) -> Leaving,
+) -> HashMap<SocketAddr, Duration> {
+    let roads: Vec<(SocketAddr, Leaving)> = candidates
+        .iter()
+        .map(|address| (*address, leaving(address.ip())))
+        .collect();
+    let straightest = roads.iter().map(|(_, leaving)| *leaving).min();
+    roads
+        .into_iter()
+        .map(|(address, leaving)| {
+            let delay = if Some(leaving) == straightest {
+                Duration::ZERO
+            } else {
+                HEAD_START
+            };
+            (address, delay)
+        })
+        .collect()
 }
 
 /// Where the tunnel has to knock to reach a computer named by its
@@ -1420,6 +1462,24 @@ mod tests {
             refused.value("detail"),
             Some("the engine went before its link was made")
         );
+    }
+
+    #[test]
+    fn a_computer_reached_by_a_cable_and_by_a_vpn_is_tried_by_the_cable_first() {
+        let cable: SocketAddr = "192.168.1.5:47000".parse().unwrap();
+        let vpn: SocketAddr = "10.0.0.5:47000".parse().unwrap();
+        let leaving = |to: IpAddr| {
+            if to == vpn.ip() {
+                Leaving::Tunnel
+            } else {
+                Leaving::Card
+            }
+        };
+        let both = delays(&[vpn, cable], leaving);
+        assert_eq!(both[&cable], Duration::ZERO);
+        assert_eq!(both[&vpn], HEAD_START);
+        // The only road there is waits for nothing.
+        assert_eq!(delays(&[vpn], leaving)[&vpn], Duration::ZERO);
     }
 
     fn register() -> Register<&'static str> {
@@ -1612,6 +1672,7 @@ mod tests {
             "127.0.0.1:0".parse().unwrap(),
             far_identity.clone(),
             Arc::new(|_, _: &str| {}),
+            Arc::new(zyr_system::leaving),
             Marking::Ecn,
         )
         .unwrap();
@@ -1665,7 +1726,10 @@ mod tests {
             crossing.junction.road(crossing.card).unwrap().through,
             far.local_address().unwrap()
         );
-        assert_eq!(accepted.remote_address(), zyr_transport::card_of(near));
+        assert_eq!(
+            accepted.remote_address(),
+            zyr_transport::card_of(near, "s1")
+        );
         let _ = std::fs::remove_dir_all(&folder);
     }
 

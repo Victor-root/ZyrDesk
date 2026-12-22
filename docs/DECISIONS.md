@@ -5080,6 +5080,39 @@ L'interface ne décide rien. Où en est un ordinateur et par quelle route on le 
 
 **Ce qui se voit.** Plus de flou d'un instant quand le débit s'ajuste ou quand on bouge le curseur de débit, sur un hôte NVIDIA.
 
+## D340. Une vraie carte passe toujours devant un VPN (2026-12-22, pendant MZ)
+
+> Répond à [D328](#d328-la-ligne-vitals-dit-ce-quest-la-carte-réseau-daprès-son-pilote-2026-10-25-pendant-mz), qui trouvait deux ordinateurs du même réseau reliés par une carte « WireGuard Tunnel ». Revient sur D83, qui comptait sur la course entre les adresses pour écarter le détour.
+
+**Le constat.** Un ordinateur qui a un VPN a plusieurs adresses, et rien ne préférait la bonne. Tout se jouait à qui répond le premier, puis la route choisie n'était presque plus jamais quittée :
+
+- les aller-retours étaient mesurés en millisecondes entières : un câble à 0,3 ms et un VPN à 0,6 ms valaient tous les deux zéro ;
+- une route qui a déjà porté de l'image gardait sa place contre toute autre, quoi que l'autre mesure ;
+- par le bouton du réseau local, toutes les adresses étaient essayées en même temps et la première gagnait, sans changement possible ensuite.
+
+Un VPN entre deux ordinateurs du même bureau répond presque aussi vite que le câble qu'il emprunte. Il pouvait donc prendre la session une fois sur deux, et la garder : chaque paquet de l'image était chiffré une seconde fois par un programme qui les rend par à-coups. C'est une explication possible des calages de [D321](#d321-une-route-large-qui-cale-nest-pas-une-route-pleine-2026-10-22-pendant-mz), pas une preuve.
+
+**Ce qui est fait.** Windows sait par quelle carte part un paquet, et si cette carte est réelle (`zyr-system`, `leaving.rs`). L'aiguilleur range donc les routes directes en trois : vraie carte, carte virtuelle, VPN. La mieux rangée qui répond prend la session aussitôt, et ne la perd pour un détour que si elle ne répond plus du tout. À rang égal, la plus courte, mesurée désormais à la microseconde. La question est reposée toutes les cinq secondes : un VPN s'allume et s'éteint pendant une session. Par le bouton du réseau local, les adresses qui passent par un VPN partent 0,4 seconde après les autres. Un ordinateur nomme enfin jusqu'à seize de ses adresses au lieu de huit : rangées par numéro, une pile de cartes virtuelles pouvait cacher la vraie.
+
+**Ce qui reste.** Si un VPN capte tout le réseau local (il annonce `192.168.x.x` comme sien), Windows y envoie tout, et il n'y a pas de route droite à choisir. Le journal le dit alors : « by a VPN » suit l'adresse. Il faut le régler dans le VPN.
+
+**Ce qui se voit.** Rien à l'écran. Dans le journal du service, « now through 192.168.1.20:47000, 0.42 ms, instead of 10.0.0.2:47000 by a VPN ».
+
+## D341. Une session ne meurt plus d'une question posée à côté, ni du serveur (2026-12-22, pendant MZ)
+
+**Le constat, lu dans le code.** Deux façons de tuer une session saine ouverte par le compte :
+
+- *Demander le journal de l'ordinateur d'en face pendant qu'on le regarde.* La question est une petite session à part, mais l'aiguilleur ne gardait qu'une adresse de carte par ordinateur : la question prenait celle de l'image, et l'emportait en finissant. L'image se figeait, et la session par le relais mourait en trente secondes.
+- *Perdre le lien avec le serveur du compte.* Une box qui redémarre, un Wi-Fi qui change, et le serveur annonçait à l'autre ordinateur que la session était finie ; celui-ci rendait la route, alors que l'image passait toujours. C'est le contraire de ce que promet [SERVER.md](SERVER.md) §2 : « ce qui ne passe pas par lui continue ».
+
+**Ce qui est fait.** Chaque session a sa carte. Le serveur ne dit plus à personne qu'une session est finie parce qu'un appareil a perdu son lien : il attend deux minutes, puis oublie en silence ce qu'il gardait de lui. Une session finie par quelqu'un, un appareil révoqué ou un partage retiré la terminent comme avant. Et un ordinateur dont les paquets arrivent n'est plus oublié faute de réponse aux sondes.
+
+**Deux choses de plus au même endroit.** Une session par le relais gardait 256 paquets en attente, trente millisecondes d'image à 80 Mb/s, et perdait le reste sans le dire : elle en garde désormais autant qu'une session directe, et ce qui se perd est écrit. Un ordinateur ne peut plus faire retenir plus de 32 routes vers lui.
+
+**Le serveur est à mettre à jour** pour la seconde moitié. Un ancien serveur continue de marcher, avec l'ancien défaut. Aucun dialogue ne change.
+
+**Les essais.** Le vrai câble prend la session au VPN qui la tenait, ne la lui rend pas pour une sonde manquée, et la perd si un VPN s'en empare ; deux sessions vers le même ordinateur ne se touchent pas ; le lien perdu en pleine session n'est annoncé que comme une absence, et révoquer l'appareil la termine toujours.
+
 ## Décisions ouvertes (défauts proposés, à confirmer avant le jalon concerné)
 
 - O1 (avant M5). Concurrence de sessions : défaut = 1 spectateur entrant actif avec reprise possible (takeover), plusieurs sessions sortantes autorisées.

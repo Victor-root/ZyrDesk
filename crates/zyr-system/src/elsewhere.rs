@@ -88,6 +88,11 @@ pub fn start_a_helper(_arguments: &[String], _whose: Whose) -> io::Result<()> {
     Err(not_here())
 }
 
+/// Nobody to ask: every road is taken for a straight one.
+pub fn leaving(_to: std::net::IpAddr) -> zyr_proto::net::Leaving {
+    zyr_proto::net::Leaving::default()
+}
+
 pub fn card_of(_address: std::net::Ipv4Addr) -> Option<[u8; 6]> {
     None
 }

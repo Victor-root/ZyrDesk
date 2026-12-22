@@ -556,6 +556,35 @@ async fn the_live_channel_carries_presence_and_a_rendezvous() {
         FromServer::SessionEnd { session }
     );
 
+    // A channel lost in the middle of a session ends nothing: the far
+    // computer hears that the device is offline, and not that the
+    // session, which runs without this server, is over.
+    say(
+        &mut other_channel,
+        &FromDevice::SessionOpen {
+            to: pc.device.id.clone(),
+        },
+    )
+    .await;
+    let FromServer::SessionStart { session, .. } = next(&mut other_channel).await else {
+        panic!("the laptop should have received the start of its second session");
+    };
+    assert!(matches!(
+        next(&mut pc_channel).await,
+        FromServer::SessionStart { .. }
+    ));
+    drop(other_channel);
+    assert!(matches!(
+        next(&mut pc_channel).await,
+        FromServer::Presence { online: false, .. }
+    ));
+    let (mut other_channel, _) =
+        open_channel(&server, &other.token, &other_identity, &info.signing_key).await;
+    assert!(matches!(
+        next(&mut pc_channel).await,
+        FromServer::Presence { online: true, .. }
+    ));
+
     // The friend has no right over the PC as long as nothing is
     // shared.
     let (mut friend_channel, _) =
@@ -586,6 +615,11 @@ async fn the_live_channel_carries_presence_and_a_rendezvous() {
         FromServer::Bye {
             code: Code::DeviceRevoked
         }
+    );
+    // The session it still had goes with it: revoking is what ends one.
+    assert_eq!(
+        next(&mut pc_channel).await,
+        FromServer::SessionEnd { session }
     );
     assert_eq!(
         next(&mut pc_channel).await,

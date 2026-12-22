@@ -610,6 +610,7 @@ mod tests {
             "0.0.0.0:0".parse().unwrap(),
             identity,
             say,
+            std::sync::Arc::new(zyr_system::leaving),
             zyr_transport::Marking::default(),
         )
         .unwrap();

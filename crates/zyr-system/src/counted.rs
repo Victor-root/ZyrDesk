@@ -19,6 +19,8 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
+use zyr_proto::net::Leaving;
+
 /// The programs named at most: a computer where more than a handful use
 /// the processor is one where the list is not what matters.
 const MOST_PROGRAMS: usize = 4;
@@ -161,6 +163,23 @@ impl Kind {
             WIFI => Kind::WiFi,
             LOOPBACK => Kind::Loopback,
             other => Kind::Other(other),
+        }
+    }
+
+    /// What packets leaving by a card of this kind go through, the card
+    /// being a piece of `hardware` or not.
+    ///
+    /// Most VPNs of today say plainly what they are: a tunnel (131), a
+    /// dialled line (23) or a card with no kind of its own (53), WireGuard
+    /// among them. Some pass for an Ethernet card, and only not being
+    /// hardware gives them away, along with the virtual switches of a
+    /// computer that runs others: neither is a wire.
+    pub fn leaving(self, hardware: bool) -> Leaving {
+        match self {
+            Kind::Loopback => Leaving::Card,
+            Kind::Other(23 | 53 | 131) => Leaving::Tunnel,
+            _ if hardware => Leaving::Card,
+            _ => Leaving::Virtual,
         }
     }
 }
@@ -510,6 +529,16 @@ mod tests {
             card: Some(card("Ethernet", 2318 * seconds, 3 * seconds)),
             engines: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_vpn_is_told_from_a_real_card_even_when_it_passes_for_one() {
+        assert_eq!(Kind::Ethernet.leaving(true), Leaving::Card);
+        assert_eq!(Kind::WiFi.leaving(true), Leaving::Card);
+        assert_eq!(Kind::Loopback.leaving(false), Leaving::Card);
+        // WireGuard, then an older VPN that calls itself Ethernet.
+        assert_eq!(Kind::Other(53).leaving(false), Leaving::Tunnel);
+        assert_eq!(Kind::Ethernet.leaving(false), Leaving::Virtual);
     }
 
     #[test]

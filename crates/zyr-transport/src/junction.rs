@@ -10,8 +10,10 @@
 //! session from one road to another is a line written in a table.
 //!
 //! A road is an address of the far computer, or the relay branch held
-//! for it, and the two are elected under one rule: a direct road that
-//! answers always wins, whatever the relay measures. The relay carries
+//! for it, and they are elected under one rule: a direct road that
+//! answers always wins, whatever the relay measures, and among direct
+//! ones a road that leaves by a real card wins over one that leaves by a
+//! VPN, whatever either measures. The relay carries
 //! the session while no direct road is validated, and hands it over the
 //! moment one is, without the session knowing.
 //!
@@ -24,12 +26,14 @@
 //! starts with; they are sorted out before the transport sees anything,
 //! and answered from here, by the road they came from.
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
@@ -39,6 +43,7 @@ use quinn::{AsyncUdpSocket, UdpPoller};
 use ring::rand::SecureRandom;
 use tokio::sync::oneshot;
 use zyr_proto::fingerprint::Fingerprint;
+use zyr_proto::net::Leaving;
 
 use crate::endpoint::Bytes;
 use crate::identity::Identity;
@@ -49,6 +54,11 @@ use crate::sifting;
 
 /// Where a line about a path goes.
 pub type Say = Arc<dyn Fn(Aloud, &str) + Send + Sync>;
+
+/// What the packets for an address leave this computer through: a
+/// question only the system can answer, asked by whoever opens the
+/// junction.
+pub type Leaves = Arc<dyn Fn(IpAddr) -> Leaving + Send + Sync>;
 
 /// How loud a line is.
 ///
@@ -185,10 +195,20 @@ const RELAY_TURNS: u64 = 8;
 
 /// Packets a relay brought, waiting to be handed to the transport.
 ///
-/// Small on purpose: what the transport has not taken by then is already
-/// late, and the oldest is the one worth losing, exactly as in the send
-/// queue.
-const RELAYED_WAITING: usize = 256;
+/// As much as a direct road is given, whose packets wait in the socket:
+/// a key frame comes in one burst, and a transport busy for thirty
+/// milliseconds must not cost a relayed session what it costs no other.
+/// Past that, the oldest is the one worth losing.
+const RELAYED_WAITING: usize = ARRIVING_ROOM / crate::endpoint::GUARANTEED_MTU as usize;
+
+/// Roads kept in mind towards one computer. More are named by a computer
+/// with a stack of virtual cards, or by one that would have this one
+/// knock on doors that are not its own.
+const MOST_CANDIDATES: usize = 32;
+
+/// How often what a road leaves this computer through is asked again: a
+/// VPN is switched on and off while a session runs.
+const LEAVING_EVERY: Duration = Duration::from_secs(5);
 
 /// Packets kept for a computer no path reaches yet.
 ///
@@ -217,13 +237,21 @@ const EXPECTATION_LIFE: Duration = Duration::from_secs(120);
 const MIRROR_PATIENCE: Duration = Duration::from_secs(1);
 const MIRROR_TRIES: usize = 3;
 
-/// The card address of that computer: the transport reaches it there.
-pub fn card_of(peer: Fingerprint) -> SocketAddr {
-    let bytes = peer.as_bytes();
-    SocketAddr::new(
-        IpAddr::V4(Ipv4Addr::new(CARD_BLOCK, bytes[0], bytes[1], bytes[2])),
-        CARD_PORT,
-    )
+/// The card address of that computer for that session: the transport
+/// reaches it there.
+///
+/// One card for each session and not for each computer: a question asked
+/// of a computer, its journal among them, is a session of its own, opened
+/// while the picture of another runs, and one card for both took the
+/// picture's road away for as long as the question lasted, and for good
+/// once it was over. A card is a name nobody else ever hears, so what it
+/// is made from only has to be the same twice on this computer.
+pub fn card_of(peer: Fingerprint, session: &str) -> SocketAddr {
+    let mut mixed = std::hash::DefaultHasher::new();
+    peer.as_bytes().hash(&mut mixed);
+    session.hash(&mut mixed);
+    let [a, b, c, ..] = mixed.finish().to_le_bytes();
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(CARD_BLOCK, a, b, c)), CARD_PORT)
 }
 
 /// Whether that address is a card rather than a place on a network.
@@ -270,6 +298,8 @@ pub struct Road {
 struct Candidate {
     through: Through,
     probed: Option<Instant>,
+    /// What its packets leave this computer through.
+    leaving: Leaving,
 }
 
 /// A road just taken, and the one it replaces.
@@ -442,19 +472,41 @@ impl Expected {
     }
 
     /// Notes a road worth trying, and says whether it is a new one.
-    fn add_candidate(&mut self, address: SocketAddr) -> bool {
-        self.add_road(Through::Direct(address))
+    fn add_candidate(&mut self, address: SocketAddr, leaving: Leaving) -> bool {
+        self.add_road(Through::Direct(address), leaving)
     }
 
-    fn add_road(&mut self, through: Through) -> bool {
-        if self.candidates.iter().any(|known| known.through == through) {
+    fn add_road(&mut self, through: Through, leaving: Leaving) -> bool {
+        if self.candidates.iter().any(|known| known.through == through)
+            || (self.candidates.len() >= MOST_CANDIDATES && !through.relayed())
+        {
             return false;
         }
         self.candidates.push(Candidate {
             through,
             probed: None,
+            leaving,
         });
         true
+    }
+
+    /// What the packets of that road leave this computer through.
+    fn leaving(&self, through: Through) -> Leaving {
+        self.candidates
+            .iter()
+            .find(|known| known.through == through)
+            .map_or(Leaving::default(), |known| known.leaving)
+    }
+
+    /// The same, as the system says now.
+    fn leaves(&mut self, through: Through, leaving: Leaving) {
+        if let Some(known) = self
+            .candidates
+            .iter_mut()
+            .find(|known| known.through == through)
+        {
+            known.leaving = leaving;
+        }
     }
 
     /// Notes that this road has just been probed, so the next look-over
@@ -517,7 +569,7 @@ impl Expected {
                 }
             }
             if timed {
-                said.push_str(&format!(" {} ms", path.round_trip.as_millis()));
+                said.push_str(&format!(" {}", in_ms(path.round_trip)));
             }
             if path.misses > 0 {
                 said.push_str(&format!(", {} probes unanswered", path.misses));
@@ -553,7 +605,11 @@ impl Expected {
     /// How that road reads in the journal.
     fn named(&self, through: Through) -> String {
         match through {
-            Through::Direct(address) => address.to_string(),
+            Through::Direct(address) => match self.leaving(through) {
+                Leaving::Card => address.to_string(),
+                Leaving::Virtual => format!("{address} by a virtual card"),
+                Leaving::Tunnel => format!("{address} by a VPN"),
+            },
             Through::Relay(_) => match &self.relay {
                 Some(relaying) => format!("the relay at {}", relaying.branch.address()),
                 None => "the relay".to_string(),
@@ -724,7 +780,9 @@ impl Expected {
                     asked: true,
                     proven_at: None,
                 });
-                self.paths.sort_by_key(|path| path.round_trip);
+                let mut paths = std::mem::take(&mut self.paths);
+                paths.sort_by_key(|path| (self.leaving(path.through), path.round_trip));
+                self.paths = paths;
                 let elected = self.elected;
                 let mut kept = 0;
                 self.paths.retain(|path| {
@@ -748,6 +806,10 @@ impl Expected {
             path.proven_at = Some(now);
         }
         self.proven_since = Some(now);
+        // A computer whose packets come in is there, whether or not its
+        // echoes do: the server losing sight of it, or a probe thrown away
+        // on the road, must not have a running session forgotten.
+        self.answered_at = now;
     }
 
     /// Whether the elected road has come back since this was last asked.
@@ -755,8 +817,16 @@ impl Expected {
         std::mem::take(&mut self.recovered)
     }
 
-    /// The road worth taking: the shortest direct one, and the relay
-    /// only while no direct one answers.
+    /// The road worth taking: the straightest direct one, the shortest of
+    /// those equally straight, and the relay only while no direct one
+    /// answers.
+    ///
+    /// Straightest before shortest. A VPN between two computers on one
+    /// network measures a fraction of a millisecond more than the cable
+    /// under it, which is less than either wavers by, and costs what no
+    /// probe shows: every packet of the picture wrapped a second time, by
+    /// something that hands them over in fits. Whichever answered first
+    /// used to keep the session for good.
     ///
     /// Among the roads that are still answering first, and among the
     /// others only when none is. A road keeps its last good measurement
@@ -775,7 +845,7 @@ impl Expected {
             .iter()
             .filter(|path| worth(path))
             .filter(|path| !path.through.relayed())
-            .min_by_key(|path| path.round_trip)
+            .min_by_key(|path| (self.leaving(path.through), path.round_trip))
             .or_else(|| self.paths.iter().find(|path| worth(path)))
     }
 
@@ -789,8 +859,10 @@ impl Expected {
 
     /// Chooses the road in use. Says what changed, if anything did.
     ///
-    /// Between two direct roads, the shorter, but not for a difference
-    /// nobody would feel: switching for a hair is how a session ends up
+    /// Between two direct roads, the straighter, at once: a road that
+    /// leaves by a real card takes the session from one that leaves by a
+    /// VPN as soon as it answers. Between two as straight as each other,
+    /// the shorter, but not for a difference nobody would feel: switching for a hair is how a session ends up
     /// swinging between two equals. Against the relay there is no such
     /// margin, in either direction: a direct road that answers takes the
     /// session at once, and a direct road that dies gives it back at
@@ -873,8 +945,19 @@ impl Expected {
                 if !overdue
                     && current.misses < MISSES_TO_DIE
                     && current.through.relayed() == best.through.relayed()
-                    && (current.round_trip <= best.round_trip + HYSTERESIS
-                        || (current.proven_at.is_some() && best.proven_at.is_none())) =>
+                    && match self
+                        .leaving(current.through)
+                        .cmp(&self.leaving(best.through))
+                    {
+                        // Straighter, and one probe missed: not dropped
+                        // for a detour yet.
+                        Ordering::Less => true,
+                        Ordering::Equal => {
+                            current.round_trip <= best.round_trip + HYSTERESIS
+                                || (current.proven_at.is_some() && best.proven_at.is_none())
+                        }
+                        Ordering::Greater => false,
+                    } =>
             {
                 current.through
             }
@@ -929,6 +1012,10 @@ struct Table {
     /// What a relay brought, waiting to be handed to the transport as
     /// coming from a card.
     relayed: VecDeque<(SocketAddr, Bytes)>,
+    /// Of those, the ones thrown away for want of room, and how many of
+    /// them the journal has said.
+    relayed_lost: u64,
+    said_relayed_lost: u64,
     /// Whoever is waiting on the socket, to be woken when a relay brings
     /// something: nothing on the socket itself would wake it.
     waiting: Option<Waker>,
@@ -940,7 +1027,7 @@ impl Table {
         from: Fingerprint,
         session: &str,
     ) -> Option<(SocketAddr, &mut Expected)> {
-        let card = card_of(from);
+        let card = card_of(from, session);
         let expected = self.expected.get_mut(&card)?;
         if expected.peer != from || expected.session != session {
             return None;
@@ -978,6 +1065,7 @@ struct Inner {
     started: Instant,
     table: Mutex<Table>,
     say: Say,
+    leaves: Leaves,
 }
 
 impl fmt::Debug for Inner {
@@ -1006,10 +1094,14 @@ impl Junction {
     /// congestion mark on them, probes and echoes included: they are
     /// there to prove a road for the packets that follow, and a road is
     /// not proved by something plainer than those.
+    ///
+    /// `leaves` says what the packets for an address go through on this
+    /// computer, for a cable to be told from a VPN.
     pub fn bind(
         listen: SocketAddr,
         identity: Arc<Identity>,
         say: Say,
+        leaves: Leaves,
         marking: Marking,
     ) -> io::Result<Self> {
         let runtime =
@@ -1032,6 +1124,7 @@ impl Junction {
             started: Instant::now(),
             table: Mutex::new(Table::default()),
             say,
+            leaves,
         });
         tokio::spawn(look_after(Arc::downgrade(&inner)));
         Ok(Self { inner })
@@ -1044,7 +1137,7 @@ impl Junction {
     /// Expects that computer for that session: the card the transport
     /// is to reach it at.
     pub fn expect(&self, peer: Fingerprint, session: &str) -> SocketAddr {
-        let card = card_of(peer);
+        let card = card_of(peer, session);
         let mut table = self.inner.table.lock().expect("junction table");
         table
             .expected
@@ -1076,7 +1169,7 @@ impl Junction {
                 said_crowded: false,
                 said_slow: false,
             });
-            expected.add_road(Through::Relay(card));
+            expected.add_road(Through::Relay(card), Leaving::default());
         }
         self.inner.probe_now(card, &[Through::Relay(card)]);
     }
@@ -1092,6 +1185,12 @@ impl Junction {
         card: SocketAddr,
         candidates: impl IntoIterator<Item = SocketAddr>,
     ) {
+        // Asked of the system before the table is taken, which every packet
+        // of a session goes through.
+        let candidates: Vec<(SocketAddr, Leaving)> = candidates
+            .into_iter()
+            .map(|candidate| (candidate, (self.inner.leaves)(candidate.ip())))
+            .collect();
         let fresh: Vec<Through> = {
             let mut table = self.inner.table.lock().expect("junction table");
             let Some(expected) = table.expected.get_mut(&card) else {
@@ -1099,8 +1198,8 @@ impl Junction {
             };
             candidates
                 .into_iter()
-                .filter(|candidate| expected.add_candidate(*candidate))
-                .map(Through::Direct)
+                .filter(|(candidate, leaving)| expected.add_candidate(*candidate, *leaving))
+                .map(|(candidate, _)| Through::Direct(candidate))
                 .collect()
         };
         self.inner.probe_now(card, &fresh);
@@ -1109,9 +1208,8 @@ impl Junction {
     /// The computer behind that card is not expected any more, for that
     /// session.
     ///
-    /// One card stands for one computer, so two sessions in a row
-    /// towards the same computer share it, and the second takes it from
-    /// the first. A session ending late would otherwise take the card
+    /// A session asked for twice is held once, by whoever asked last. One
+    /// ending late would otherwise take the card
     /// out from under the session that replaced it: everything the
     /// transport hands over goes nowhere from then on, in silence, and
     /// the far computer dies of an absence half a minute later. Only
@@ -1222,14 +1320,14 @@ impl Inner {
     /// Whether what a relay brought is served before the socket, this
     /// turn.
     fn relay_goes_first(&self) -> bool {
-        !self
-            .turns
-            .fetch_add(1, Ordering::Relaxed)
-            .is_multiple_of(RELAY_TURNS)
+        !self.turns.fetch_add(1, Relaxed).is_multiple_of(RELAY_TURNS)
     }
 
-    fn now_ms(&self) -> u64 {
-        self.started.elapsed().as_millis() as u64
+    /// This junction's own clock, in microseconds, which is what a probe
+    /// carries and its echo brings back: two roads on one desk are a
+    /// fraction of a millisecond apart.
+    fn now_us(&self) -> u64 {
+        self.started.elapsed().as_micros() as u64
     }
 
     /// An address as the socket wants it: mapped when it speaks IPv6.
@@ -1255,7 +1353,7 @@ impl Inner {
             src_ip: None,
         });
         if went.is_err() {
-            self.refused.fetch_add(1, Ordering::Relaxed);
+            self.refused.fetch_add(1, Relaxed);
         }
         went.is_ok()
     }
@@ -1307,7 +1405,7 @@ impl Inner {
                     // say them.
                     Some(branch) if branch.send(contents) => true,
                     _ => {
-                        self.refused.fetch_add(1, Ordering::Relaxed);
+                        self.refused.fetch_add(1, Relaxed);
                         false
                     }
                 }
@@ -1334,7 +1432,7 @@ impl Inner {
                         from: self.me,
                         to: expected.peer,
                         number,
-                        sent: self.now_ms(),
+                        sent: self.now_us(),
                     },
                 ));
             }
@@ -1391,7 +1489,7 @@ impl Inner {
                             from: self.me,
                             to: expected.peer,
                             number,
-                            sent: self.now_ms(),
+                            sent: self.now_us(),
                         },
                     ));
                 }
@@ -1444,6 +1542,14 @@ impl Inner {
                     }
                 }
             }
+            if table.relayed_lost > table.said_relayed_lost {
+                said.push(format!(
+                    "{} packet(s) a relay brought were thrown away, the transport not taking \
+                     them fast enough",
+                    table.relayed_lost - table.said_relayed_lost
+                ));
+                table.said_relayed_lost = table.relayed_lost;
+            }
             for card in gone {
                 table.expected.remove(&card);
                 table.by_real.retain(|_, known| *known != card);
@@ -1463,6 +1569,50 @@ impl Inner {
         self.not_asked_after_all(&never_left);
         for (road, held) in flushed {
             self.send_held(road, &held);
+        }
+    }
+
+    /// Whether roads were added since this was last asked, `known` being
+    /// how many there were.
+    fn has_a_new_road(&self, known: &mut usize) -> bool {
+        let table = self.table.lock().expect("junction table");
+        let now = table
+            .expected
+            .values()
+            .map(|expected| expected.candidates.len())
+            .sum();
+        std::mem::replace(known, now) < now
+    }
+
+    /// Asks the system again what each road leaves this computer through.
+    ///
+    /// Outside the table, which every packet of a session goes through.
+    fn ask_what_roads_leave_by(&self) {
+        let roads: Vec<(SocketAddr, SocketAddr)> = {
+            let table = self.table.lock().expect("junction table");
+            table
+                .expected
+                .iter()
+                .flat_map(|(card, expected)| {
+                    expected
+                        .candidates
+                        .iter()
+                        .filter_map(|known| match known.through {
+                            Through::Direct(address) => Some((*card, address)),
+                            Through::Relay(_) => None,
+                        })
+                })
+                .collect()
+        };
+        let answers: Vec<(SocketAddr, SocketAddr, Leaving)> = roads
+            .into_iter()
+            .map(|(card, address)| (card, address, (self.leaves)(address.ip())))
+            .collect();
+        let mut table = self.table.lock().expect("junction table");
+        for (card, address, leaving) in answers {
+            if let Some(expected) = table.expected.get_mut(&card) {
+                expected.leaves(Through::Direct(address), leaving);
+            }
         }
     }
 
@@ -1499,7 +1649,7 @@ impl Inner {
         said: &mut bool,
         now: Instant,
     ) -> Option<String> {
-        let arrived = self.arrived.load(Ordering::Relaxed);
+        let arrived = self.arrived.load(Relaxed);
         if arrived != last.0 {
             *last = (arrived, now);
             if !*said {
@@ -1508,7 +1658,7 @@ impl Inner {
             *said = false;
             return Some(format!(
                 "the socket is being given packets again, {arrived} in all, {} of them ours",
-                self.ours.load(Ordering::Relaxed)
+                self.ours.load(Relaxed)
             ));
         }
         let quiet = now.duration_since(last.1);
@@ -1528,7 +1678,7 @@ impl Inner {
             "not one packet has been given to the socket for {} ms, though a session is open: \
              {arrived} arrived before that, {} of them ours",
             quiet.as_millis(),
-            self.ours.load(Ordering::Relaxed)
+            self.ours.load(Relaxed)
         ))
     }
 
@@ -1566,7 +1716,7 @@ impl Inner {
     /// worth reading is the moment this computer stopped being able to
     /// speak, next to the moment it stopped being spoken to.
     fn still_sending(&self, said: &mut u64) -> Option<String> {
-        let refused = self.refused.load(Ordering::Relaxed);
+        let refused = self.refused.load(Relaxed);
         if refused == *said {
             return None;
         }
@@ -1609,10 +1759,13 @@ impl Inner {
                 // Nothing of the sort through a relay: what comes out of
                 // one is nobody's address.
                 if let Through::Direct(from) = came_by {
-                    expected.add_candidate(from);
+                    // What it leaves through is asked at the next look-over,
+                    // off the road the packets come in by.
+                    expected.add_candidate(from, Leaving::default());
                     table.by_real.insert(from, card);
                 }
                 drop(table);
+                let came_card = card;
                 let echo = Echo {
                     probe: Probe {
                         session: probe.session,
@@ -1626,7 +1779,7 @@ impl Inner {
                     // and the far end ignores it for exactly that reason.
                     seen: match came_by {
                         Through::Direct(from) => from,
-                        Through::Relay(_) => card_of(probe.from),
+                        Through::Relay(_) => came_card,
                     },
                 };
                 let bytes = probe::seal_echo(&self.identity, &echo).ok()?;
@@ -1637,7 +1790,7 @@ impl Inner {
                 if claimed.to != self.me {
                     return None;
                 }
-                let round_trip = Duration::from_millis(self.now_ms().saturating_sub(claimed.sent));
+                let round_trip = Duration::from_micros(self.now_us().saturating_sub(claimed.sent));
                 let mut table = self.table.lock().expect("junction table");
                 let (card, expected) = table.expectation_of(claimed.from, &claimed.session)?;
                 let echo = sealed.opened_by(expected.peer)?;
@@ -1705,9 +1858,8 @@ impl Inner {
                 Some(self.outward(card))
             },
         );
-        self.arrived.fetch_add(count as u64, Ordering::Relaxed);
-        self.ours
-            .fetch_add((count - kept) as u64, Ordering::Relaxed);
+        self.arrived.fetch_add(count as u64, Relaxed);
+        self.ours.fetch_add((count - kept) as u64, Relaxed);
         for (road, bytes) in answers {
             self.send_by(road, &bytes);
         }
@@ -1718,9 +1870,9 @@ impl Inner {
     /// card: answered here when it is ours, and queued for the transport
     /// otherwise.
     fn arrived_by_relay(&self, card: SocketAddr, packet: Bytes) {
-        self.arrived.fetch_add(1, Ordering::Relaxed);
+        self.arrived.fetch_add(1, Relaxed);
         if probe::is_ours(&packet) {
-            self.ours.fetch_add(1, Ordering::Relaxed);
+            self.ours.fetch_add(1, Relaxed);
             if let Some((road, answer)) = self.heard(Through::Relay(card), &packet) {
                 self.send_by(road, &answer);
             }
@@ -1733,6 +1885,7 @@ impl Inner {
             }
             if table.relayed.len() >= RELAYED_WAITING {
                 table.relayed.pop_front();
+                table.relayed_lost += 1;
             }
             table.relayed.push_back((card, packet));
             table.waiting.take()
@@ -1786,17 +1939,23 @@ fn said_elected(expected: &Expected, taken: Elected) -> String {
     let card = expected.card;
     let round_trip = expected
         .round_trip_of(taken.after)
-        .map_or(0, |measured| measured.as_millis());
+        .map_or_else(|| "unmeasured".to_string(), in_ms);
     let named = expected.named(taken.after);
     match taken.before {
-        None => format!("card {card}: reached through {named}, {round_trip} ms"),
+        None => format!("card {card}: reached through {named}, {round_trip}"),
         Some(before) => format!(
-            "card {card}: now through {named}, {round_trip} ms, instead of {}, which carried it \
+            "card {card}: now through {named}, {round_trip}, instead of {}, which carried it \
              for {} ms",
             expected.named(before),
             taken.carried.as_millis()
         ),
     }
+}
+
+/// How long a road takes, in the journal: to the hundredth of a
+/// millisecond, which is where two roads on one desk differ.
+fn in_ms(round_trip: Duration) -> String {
+    format!("{:.2} ms", round_trip.as_secs_f64() * 1000.0)
 }
 
 /// A buffer the transport handed over, as the packets it holds: one, or
@@ -1949,6 +2108,8 @@ async fn look_after(junction: Weak<Inner>) {
     let mut said_deaf = false;
     let mut said_refused = 0u64;
     let mut said_roads: HashMap<SocketAddr, String> = HashMap::new();
+    let mut asked_leaving = Instant::now();
+    let mut roads = 0;
     loop {
         tick.tick().await;
         let now = Instant::now();
@@ -1975,6 +2136,10 @@ async fn look_after(junction: Weak<Inner>) {
         }
         if let Some(line) = inner.still_sending(&mut said_refused) {
             (inner.say)(Aloud::Says, &line);
+        }
+        if now.duration_since(asked_leaving) >= LEAVING_EVERY || inner.has_a_new_road(&mut roads) {
+            asked_leaving = now;
+            inner.ask_what_roads_leave_by();
         }
         inner.tick(now);
         // After the look-over and not before: what is worth reading is
@@ -2096,7 +2261,14 @@ mod tests {
     }
 
     fn junction(identity: &Arc<Identity>) -> Junction {
-        Junction::bind(local(), identity.clone(), quiet(), Marking::Ecn).unwrap()
+        Junction::bind(
+            local(),
+            identity.clone(),
+            quiet(),
+            Arc::new(|_| Leaving::Card),
+            Marking::Ecn,
+        )
+        .unwrap()
     }
 
     /// Two computers, each expecting the other, and the transport on
@@ -2144,8 +2316,9 @@ mod tests {
     #[tokio::test]
     async fn the_card_of_a_computer_is_stable_and_never_a_real_place() {
         let peer = Identity::generate().unwrap().fingerprint();
-        let card = card_of(peer);
-        assert_eq!(card, card_of(peer));
+        let card = card_of(peer, "s1");
+        assert_eq!(card, card_of(peer, "s1"));
+        assert_ne!(card, card_of(peer, "s2"), "a card for each session");
         assert!(is_card(card));
         assert!(!is_card("192.168.1.4:47000".parse().unwrap()));
         assert!(!is_card("[::ffff:192.168.1.4]:47000".parse().unwrap()));
@@ -2276,7 +2449,7 @@ mod tests {
 
         let arrived = || {
             let inner = &pair.client.inner;
-            inner.arrived.load(Ordering::Relaxed) - inner.ours.load(Ordering::Relaxed)
+            inner.arrived.load(Relaxed) - inner.ours.load(Relaxed)
         };
         tokio::time::timeout(PATIENCE, async {
             while arrived() < 2 {
@@ -2578,7 +2751,7 @@ mod tests {
     /// An expectation with nothing in it, for the bookkeeping tests.
     fn expecting(now: Instant) -> Expected {
         let peer = Identity::generate().unwrap().fingerprint();
-        Expected::new(card_of(peer), peer, "s1", now)
+        Expected::new(card_of(peer, "s1"), peer, "s1", now)
     }
 
     fn direct(address: &str) -> Through {
@@ -2609,6 +2782,125 @@ mod tests {
         assert_eq!(moved(expected.elect(now)), Some((Some(a), b)));
         // An echo to an unknown number does not count.
         assert!(!expected.answered(a, 999, Duration::from_millis(1), now));
+    }
+
+    /// A road that answered in that long, leaving by that card.
+    fn answering(
+        expected: &mut Expected,
+        address: &str,
+        leaving: Leaving,
+        round_trip: Duration,
+        now: Instant,
+    ) -> Through {
+        let road = direct(address);
+        expected.add_candidate(address.parse().unwrap(), leaving);
+        let number = expected.number(now);
+        assert!(expected.answered(road, number, round_trip, now));
+        road
+    }
+
+    #[test]
+    fn a_road_by_a_real_card_takes_the_session_from_a_vpn_at_once() {
+        let now = Instant::now();
+        let mut expected = expecting(now);
+        // The VPN answered first, and has carried the session since.
+        let vpn = answering(
+            &mut expected,
+            "10.0.0.2:47000",
+            Leaving::Tunnel,
+            Duration::from_micros(300),
+            now,
+        );
+        assert_eq!(moved(expected.elect(now)), Some((None, vpn)));
+        expected.proven(vpn, now);
+        // The cable answers later, a little slower, carrying nothing yet.
+        let cable = answering(
+            &mut expected,
+            "192.168.1.2:47000",
+            Leaving::Card,
+            Duration::from_micros(700),
+            now,
+        );
+        assert_eq!(moved(expected.elect(now)), Some((Some(vpn), cable)));
+        // And the VPN never takes it back by being shorter.
+        assert_eq!(moved(expected.elect(now)), None);
+        assert!(expected.how_the_roads_stand(true).contains("by a VPN"));
+    }
+
+    #[test]
+    fn a_real_card_missing_one_probe_does_not_send_the_session_through_a_vpn() {
+        let now = Instant::now();
+        let mut expected = expecting(now);
+        let cable = answering(
+            &mut expected,
+            "192.168.1.2:47000",
+            Leaving::Card,
+            Duration::from_micros(700),
+            now,
+        );
+        let vpn = answering(
+            &mut expected,
+            "10.0.0.2:47000",
+            Leaving::Tunnel,
+            Duration::from_micros(300),
+            now,
+        );
+        assert_eq!(moved(expected.elect(now)), Some((None, cable)));
+        let missing = |expected: &mut Expected, misses| {
+            let path = expected
+                .paths
+                .iter_mut()
+                .find(|path| path.through == cable)
+                .unwrap();
+            path.misses = misses;
+        };
+        missing(&mut expected, 1);
+        assert_eq!(moved(expected.elect(now)), None);
+        missing(&mut expected, MISSES_TO_DIE);
+        assert_eq!(moved(expected.elect(now)), Some((Some(cable), vpn)));
+    }
+
+    #[test]
+    fn a_road_found_to_leave_by_a_vpn_gives_the_session_up() {
+        let now = Instant::now();
+        let mut expected = expecting(now);
+        let one = answering(
+            &mut expected,
+            "192.168.1.2:47000",
+            Leaving::Card,
+            Duration::from_micros(300),
+            now,
+        );
+        let other = answering(
+            &mut expected,
+            "192.168.2.2:47000",
+            Leaving::Card,
+            Duration::from_micros(400),
+            now,
+        );
+        assert_eq!(moved(expected.elect(now)), Some((None, one)));
+        // A VPN switched on takes that network over.
+        expected.leaves(one, Leaving::Tunnel);
+        assert_eq!(moved(expected.elect(now)), Some((Some(one), other)));
+    }
+
+    #[test]
+    fn a_computer_whose_packets_come_in_is_not_forgotten_for_want_of_echoes() {
+        let now = Instant::now();
+        let mut expected = expecting(now);
+        let later = now + EXPECTATION_LIFE;
+        expected.proven(direct("192.168.1.2:47000"), later);
+        assert_eq!(expected.answered_at, later);
+    }
+
+    #[test]
+    fn a_computer_naming_too_many_addresses_has_no_more_of_them_kept() {
+        let mut expected = expecting(Instant::now());
+        for port in 0..100 {
+            expected.add_candidate(SocketAddr::from(([192, 0, 2, 1], port)), Leaving::Card);
+        }
+        assert_eq!(expected.candidates.len(), MOST_CANDIDATES);
+        assert!(expected.add_road(Through::Relay(expected.card), Leaving::Card));
     }
 
     #[test]
@@ -3260,32 +3552,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_session_that_ends_late_does_not_take_the_card_of_the_one_after_it() {
-        // A card stands for one computer, so two sessions in a row
-        // towards the same computer share it and the second takes it
-        // from the first. The end of the first carried off the card of
-        // the second: from then on everything the transport handed over
-        // went in the bin without a word, and the far computer died of
-        // an absence thirty seconds later.
+    async fn two_sessions_towards_one_computer_leave_each_other_s_road_alone() {
+        // Its journal asked for while its picture runs, or one session
+        // ending late while the next has begun: sharing one card, the end
+        // of either carried off the other's road, and the far computer
+        // died of an absence thirty seconds later.
         let identity = Arc::new(Identity::generate().unwrap());
         let junction = junction(&identity);
         let peer = Identity::generate().unwrap().fingerprint();
-        let card = junction.expect(peer, "s1");
-        assert_eq!(
-            junction.expect(peer, "s2"),
-            card,
-            "one card for each computer"
-        );
+        let picture = junction.expect(peer, "s1");
+        let journal = junction.expect(peer, "s2");
+        assert_ne!(picture, journal);
 
-        junction.forget(card, "s1");
-        let session_of = |card| {
-            let table = junction.inner.table.lock().expect("junction table");
-            table.expected.get(&card).map(|held| held.session.clone())
-        };
-        assert_eq!(session_of(card).as_deref(), Some("s2"));
+        // The end of one, said of the other's card, gives nothing back.
+        junction.forget(picture, "s2");
+        junction.forget(journal, "s2");
+        assert!(junction.still_expects(picture, "s1"));
+        assert!(!junction.still_expects(journal, "s2"));
 
-        junction.forget(card, "s2");
-        assert_eq!(session_of(card), None);
+        junction.forget(picture, "s1");
+        assert!(!junction.still_expects(picture, "s1"));
     }
 
     #[tokio::test]
@@ -3313,8 +3599,11 @@ mod tests {
         let Through::Direct(address) = a else {
             unreachable!()
         };
-        assert!(expected.add_candidate(address));
-        assert!(!expected.add_candidate(address), "the same one twice");
+        assert!(expected.add_candidate(address, Leaving::Card));
+        assert!(
+            !expected.add_candidate(address, Leaving::Card),
+            "the same one twice"
+        );
         expected.probed(a, start);
         assert!(expected.look_over(start).probe.is_empty());
         assert_eq!(expected.look_over(start + EAGER_EVERY).probe, vec![a]);
@@ -3328,8 +3617,8 @@ mod tests {
         let Through::Direct(address) = a else {
             unreachable!()
         };
-        expected.add_candidate(address);
-        expected.add_candidate(address);
+        expected.add_candidate(address, Leaving::Card);
+        expected.add_candidate(address, Leaving::Card);
         assert_eq!(expected.candidates.len(), 1);
         assert_eq!(expected.look_over(start).probe, vec![a]);
         assert!(

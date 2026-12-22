@@ -101,7 +101,7 @@ mod tests {
 
     #[test]
     fn a_card_with_no_junction_to_say_where_it_goes_goes_nowhere_known() {
-        let card = zyr_transport::card_of(zyr_proto::fingerprint::Fingerprint::from([7; 32]));
+        let card = zyr_transport::card_of(zyr_proto::fingerprint::Fingerprint::from([7; 32]), "s1");
         assert_eq!(the_road_now(None, card), None);
     }
 

@@ -14,7 +14,8 @@
 //! has carried and lost; and saying what the computer is, how far its
 //! network reaches, who sits at it and what their desktop shows, and
 //! what time its clock says; and the card a neighbour on the network
-//! answers with. And what fells a program, panic or fault, told before it
+//! answers with, and whether what reaches it leaves by a real card or by a
+//! VPN. And what fells a program, panic or fault, told before it
 //! goes.
 //!
 //! And what gets a program running at all: with no console flashing up,
@@ -43,6 +44,8 @@ mod elsewhere;
 mod felled;
 #[cfg(windows)]
 mod inspection;
+#[cfg(windows)]
+mod leaving;
 #[cfg(any(windows, test))]
 mod machine;
 #[cfg(windows)]
@@ -78,7 +81,7 @@ pub use connectivity::{Connectivity, connectivity};
 pub use elevated::run_as_administrator;
 #[cfg(not(windows))]
 pub use elsewhere::{
-    SessionProcess, Vitals, card_of, describe_this_computer, errand, errand_code,
+    SessionProcess, Vitals, card_of, describe_this_computer, errand, errand_code, leaving,
     lock_this_desktop, pointer_shape, press, run_as_administrator, runs_in, session_on_screen,
     somebody_signed_in, start_a_helper, start_at_sign_in, start_in_session, still_running,
     wallpaper_on_screen, whoever_this_is,
@@ -86,6 +89,8 @@ pub use elsewhere::{
 pub use felled::{console_into, tell_what_fells_it};
 #[cfg(windows)]
 pub use inspection::{describe_this_computer, this_computer};
+#[cfg(windows)]
+pub use leaving::leaving;
 #[cfg(windows)]
 pub use machine::{Card, Machine, Source, Windows};
 #[cfg(windows)]

@@ -1012,6 +1012,7 @@ impl Gateway {
             SocketAddr::new(EVERY_INTERFACE, port),
             identity.clone(),
             say,
+            Arc::new(zyr_system::leaving),
             wire.marking,
         )
         .map_err(io::Error::other)?;
@@ -2032,6 +2033,7 @@ mod tests {
             "127.0.0.1:0".parse().unwrap(),
             this.clone(),
             Arc::new(|_, _: &str| {}),
+            Arc::new(zyr_system::leaving),
             Marking::Ecn,
         )
         .unwrap();

@@ -35,6 +35,10 @@ const HELLO_PATIENCE: Duration = Duration::from_secs(10);
 /// pings every thirty seconds.
 const SILENCE: Duration = Duration::from_secs(90);
 
+/// How long a device may be without its channel before what is kept here
+/// of its sessions goes.
+const AWAY: Duration = Duration::from_secs(120);
+
 /// One device on its channel.
 struct Online {
     account: String,
@@ -268,17 +272,50 @@ impl Live {
         }
     }
 
-    async fn end_sessions_of(&self, device: &str) {
-        let involved: Vec<String> = self
-            .sessions
+    fn sessions_of(&self, device: &str) -> Vec<String> {
+        self.sessions
             .lock()
             .expect("sessions")
             .iter()
             .filter(|(_, session)| session.from == device || session.to == device)
             .map(|(id, _)| id.clone())
-            .collect();
-        for session in involved {
+            .collect()
+    }
+
+    /// That device may take part in no session any more.
+    async fn end_sessions_of(&self, device: &str) {
+        for session in self.sessions_of(device) {
             self.end_session(&session, Some(device)).await;
+        }
+    }
+
+    /// A device lost its channel a while ago: unless it is back, what the
+    /// server kept of its sessions goes, without a word to anybody.
+    ///
+    /// Its sessions are not ended. A session runs from one computer to the
+    /// other and needs nothing of this server once it is open: a box that
+    /// restarts, a network changed on the way, and the channel falls while
+    /// the picture goes on. Saying it was over made the far computer give
+    /// the session's road back, and the picture died with it.
+    async fn let_go_of_a_device_gone(&self, device: &str) {
+        if self
+            .online
+            .lock()
+            .expect("online devices")
+            .contains_key(device)
+        {
+            return;
+        }
+        for session in self.sessions_of(device) {
+            if self
+                .sessions
+                .lock()
+                .expect("sessions")
+                .remove(&session)
+                .is_some()
+            {
+                self.write_down_the_end_of(session).await;
+            }
         }
     }
 
@@ -295,9 +332,12 @@ impl Live {
                 self.notify_device(device, told.clone());
             }
         }
-        let ended = id.to_string();
+        self.write_down_the_end_of(id.to_string()).await;
+    }
+
+    async fn write_down_the_end_of(&self, session: String) {
         let at = now();
-        let _ = blocking(&self.store, move |store| store.session_ended(&ended, at)).await;
+        let _ = blocking(&self.store, move |store| store.session_ended(&session, at)).await;
     }
 
     async fn welcome(&self, app: &App, bearer: &Bearer) -> Result<FromServer, Refusal> {
@@ -630,7 +670,14 @@ impl Live {
                 "device {} ({}) is offline",
                 bearer.device.name, bearer.device.fingerprint
             ));
-            self.end_sessions_of(&bearer.device.id).await;
+            tokio::spawn({
+                let live = self.clone();
+                let device = bearer.device.id.clone();
+                async move {
+                    tokio::time::sleep(AWAY).await;
+                    live.let_go_of_a_device_gone(&device).await;
+                }
+            });
             let id = bearer.device.id.clone();
             let at = now();
             let _ = blocking(&self.store, move |store| store.touch_device(&id, at)).await;
