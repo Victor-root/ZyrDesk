@@ -269,6 +269,11 @@ static ITS_LOGO: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::ne
 /// otherwise put the button back up with the window.
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 
+/// Whether the person hid the button.
+pub fn hidden() -> bool {
+    HIDDEN.load(Ordering::Relaxed)
+}
+
 /// The logo's own size, as a square.
 fn logo() -> (i32, i32) {
     let side = ITS_LOGO.load(Ordering::Relaxed).max(1);
@@ -1143,7 +1148,7 @@ fn put_the_button(picture: (i32, i32, i32, i32), anchor: (i32, i32)) {
     // it, which is right for a button that is only down because the
     // window is. What it does not decide is decided here: the button put
     // away by hand stays put away.
-    let up = !HIDDEN.load(Ordering::Relaxed);
+    let up = !hidden();
     if SHOWN.swap(up, Ordering::Relaxed) != up {
         note(&format!(
             "floating button {}",

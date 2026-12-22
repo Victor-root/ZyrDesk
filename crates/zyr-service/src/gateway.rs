@@ -1383,11 +1383,20 @@ async fn one_session(
 /// Nothing for a computer none of the ways in names any more.
 fn whoever_came(connection: &Connection, machine: &Machine, log: &Log) -> Option<Allowed> {
     let from = connection.remote_address();
-    let visitor = connection
-        .peer_fingerprint()
-        .and_then(|peer| visitor::recognised(machine, peer));
+    let peer = connection.peer_fingerprint();
+    let visitor = peer.and_then(|peer| visitor::recognised(machine, peer));
     match visitor {
         Some(Visitor::Trusted) => Some(Allowed::everything()),
+        Some(Visitor::OfTheAccount) => {
+            let revoked = visitor::revoked(machine.account.clone(), peer?);
+            send_away_after(
+                connection,
+                revoked,
+                "that computer was revoked from the account: its session ends".to_string(),
+                log,
+            );
+            Some(Allowed::everything())
+        }
         Some(Visitor::Contact { share }) => {
             let Some((allowed, kept_up)) = visitor::lent_to_a_contact(&machine.account, &share)
             else {
@@ -1401,19 +1410,12 @@ fn whoever_came(connection: &Connection, machine: &Machine, log: &Log) -> Option
                 "{from} is {with}'s computer, a contact this one is lent to, who may: {:?}",
                 allowed.now()
             ));
-            let connection = connection.clone();
-            let log = log.clone();
-            tokio::spawn(async move {
-                tokio::select! {
-                    () = kept_up => {
-                        log.write(&format!(
-                            "this computer is no longer lent to {with}: their session ends"
-                        ));
-                        connection.close();
-                    }
-                    () = connection.closed() => {}
-                }
-            });
+            send_away_after(
+                connection,
+                kept_up,
+                format!("this computer is no longer lent to {with}: their session ends"),
+                log,
+            );
             Some(allowed)
         }
         None => {
@@ -1423,6 +1425,27 @@ fn whoever_came(connection: &Connection, machine: &Machine, log: &Log) -> Option
             None
         }
     }
+}
+
+/// Closes that connection once `over` comes, unless it ends before, and
+/// says why.
+fn send_away_after(
+    connection: &Connection,
+    over: impl Future<Output = ()> + Send + 'static,
+    why: String,
+    log: &Log,
+) {
+    let connection = connection.clone();
+    let log = log.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            () = over => {
+                log.write(&why);
+                connection.close();
+            }
+            () = connection.closed() => {}
+        }
+    });
 }
 
 /// A session's engine, up and connected.

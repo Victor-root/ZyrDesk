@@ -418,8 +418,12 @@ fn build(owner: isize, anchor: (i32, i32)) {
     }
     ITS_WINDOW.store(window as isize, Ordering::Relaxed);
     repaint(window);
-    // SAFETY: a window of ours, shown without taking the front.
-    unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+    // Left down when the person hid it: a picture that comes back is the
+    // same session.
+    if !crate::session::floating::hidden() {
+        // SAFETY: a window of ours, shown without taking the front.
+        unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+    }
     note(&format!(
         "floating button: logo drawn by ZyrDesk; window of {side} px, drawing of {:.0} at rest and {side} under the hand",
         side as f32 * STANDING

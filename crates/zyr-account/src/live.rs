@@ -278,6 +278,10 @@ async fn keep_open(
 ) {
     let mut access = Access::Off;
     let mut wait = RETRY_FIRST;
+    // The sessions that ended while the server could not be told: said
+    // late, or it would hold them open for as long as this computer is
+    // connected.
+    let mut owed = Vec::new();
     loop {
         let ended = serve_once(
             &link,
@@ -287,6 +291,7 @@ async fn keep_open(
             &mut orders,
             &events,
             &mut access,
+            &mut owed,
             &mut wait,
         )
         .await;
@@ -306,13 +311,22 @@ async fn keep_open(
             _ = tokio::time::sleep(wait) => {}
             order = orders.recv() => match order {
                 Some(Order::Access(new)) => access = new,
-                Some(Order::Say(_)) => {}
+                Some(Order::Say(said)) => owe(&mut owed, said),
                 Some(Order::Stop) | None => break,
             }
         }
         wait = (wait * 2).min(RETRY_MOST);
     }
     snapshot.lock().expect("account snapshot").connected = false;
+}
+
+/// Keeps what the server has to know however late it hears it, which is
+/// that a session ended: anything else said to a server that is not there
+/// is said of a moment that has gone.
+fn owe(owed: &mut Vec<FromDevice>, said: FromDevice) {
+    if let FromDevice::SessionEnd { .. } = said {
+        owed.push(said);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -324,6 +338,7 @@ async fn serve_once(
     orders: &mut mpsc::UnboundedReceiver<Order>,
     events: &mpsc::UnboundedSender<Event>,
     access: &mut Access,
+    owed: &mut Vec<FromDevice>,
     wait: &mut Duration,
 ) -> Ended {
     let mut channel = match connect(link).await {
@@ -397,6 +412,12 @@ async fn serve_once(
     {
         return Ended::ForNow(broken(why));
     }
+    while let Some(ended) = owed.first() {
+        if let Err(why) = say(&mut channel, ended).await {
+            return Ended::ForNow(broken(why));
+        }
+        owed.remove(0);
+    }
 
     let mut heartbeat = tokio::time::interval(HEARTBEAT);
     heartbeat.tick().await;
@@ -415,6 +436,7 @@ async fn serve_once(
                     }
                 };
                 if let Err(why) = say(&mut channel, &said).await {
+                    owe(owed, said);
                     return Ended::ForNow(broken(why));
                 }
             }
@@ -585,6 +607,17 @@ mod tests {
             expires: None,
             created: 1,
         }
+    }
+
+    #[test]
+    fn only_the_end_of_a_session_is_worth_saying_late() {
+        let ended = FromDevice::SessionEnd {
+            session: "s1".into(),
+        };
+        let mut owed = Vec::new();
+        owe(&mut owed, FromDevice::SessionOpen { to: "d1".into() });
+        owe(&mut owed, ended.clone());
+        assert_eq!(owed, [ended]);
     }
 
     #[tokio::test]

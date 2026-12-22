@@ -349,6 +349,9 @@ fn keep_a_helper(log: Log) {
         {
             log.write(&format!("the helper could not be waited for: {e}"));
         }
+        // Once more, the helper being gone: it may have written its mark
+        // again just as it was taken away.
+        let _ = std::fs::remove_file(paths::clipboard_standing());
         // Both pairs go with the asking. What this computer had copied
         // is no more a session's business once the session has gone, and
         // the next one starts on what is really on the clipboard rather

@@ -64,6 +64,9 @@ pub struct Live {
     online: Mutex<HashMap<String, Online>>,
     sessions: Mutex<HashMap<String, Session>>,
     openings: std::sync::atomic::AtomicU64,
+    /// The devices that lost their channel, and which opening of it: one
+    /// that comes and goes is away since the last time only.
+    away: Mutex<HashMap<String, u64>>,
 }
 
 impl Live {
@@ -75,6 +78,7 @@ impl Live {
             online: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
             openings: std::sync::atomic::AtomicU64::new(0),
+            away: Mutex::new(HashMap::new()),
         }
     }
 
@@ -247,6 +251,10 @@ impl Live {
         let opening = self
             .openings
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.away
+            .lock()
+            .expect("devices away")
+            .remove(&bearer.device.id);
         self.online.lock().expect("online devices").insert(
             bearer.device.id.clone(),
             Online {
@@ -266,6 +274,10 @@ impl Live {
         match online.get(device) {
             Some(current) if current.opening == opening => {
                 online.remove(device);
+                self.away
+                    .lock()
+                    .expect("devices away")
+                    .insert(device.to_string(), opening);
                 true
             }
             _ => false,
@@ -297,14 +309,13 @@ impl Live {
     /// restarts, a network changed on the way, and the channel falls while
     /// the picture goes on. Saying it was over made the far computer give
     /// the session's road back, and the picture died with it.
-    async fn let_go_of_a_device_gone(&self, device: &str) {
-        if self
-            .online
-            .lock()
-            .expect("online devices")
-            .contains_key(device)
+    async fn let_go_of_a_device_gone(&self, device: &str, opening: u64) {
         {
-            return;
+            let mut away = self.away.lock().expect("devices away");
+            if away.get(device) != Some(&opening) {
+                return;
+            }
+            away.remove(device);
         }
         for session in self.sessions_of(device) {
             if self
@@ -675,7 +686,7 @@ impl Live {
                 let device = bearer.device.id.clone();
                 async move {
                     tokio::time::sleep(AWAY).await;
-                    live.let_go_of_a_device_gone(&device).await;
+                    live.let_go_of_a_device_gone(&device, opening).await;
                 }
             });
             let id = bearer.device.id.clone();
@@ -703,4 +714,38 @@ pub async fn upgrade(
     let bearer = blocking(&app.store, move |store| store.bearer_of_token(&raw, at)).await?;
     let live = app.live.clone();
     Ok(ws.on_upgrade(move |socket| live.attend(app, socket, bearer)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_device_that_comes_and_goes_is_away_since_the_last_time_only() {
+        let folder = std::env::temp_dir().join(format!(
+            "zyr-server-live-{}",
+            zyr_proto::random::alphanumeric_string(8)
+        ));
+        std::fs::create_dir_all(&folder).unwrap();
+        let store = Arc::new(Store::open(&folder.join("zyrdesk.db")).unwrap());
+        let live = Live::new(store, Arc::new(ServerKey::generate()), None);
+        live.sessions.lock().unwrap().insert(
+            "s1".to_string(),
+            Session {
+                from: "laptop".to_string(),
+                to: "pc".to_string(),
+                grant: Grant::Owner,
+            },
+        );
+        let kept = || live.sessions.lock().unwrap().contains_key("s1");
+        // Gone by its first opening, back, and gone again by its second.
+        live.away.lock().unwrap().insert("laptop".to_string(), 2);
+        live.let_go_of_a_device_gone("laptop", 1).await;
+        assert!(kept(), "the first absence ended while the second began");
+        live.let_go_of_a_device_gone("laptop", 2).await;
+        assert!(!kept());
+        // Back for good: nothing is away any more.
+        live.let_go_of_a_device_gone("laptop", 2).await;
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 }

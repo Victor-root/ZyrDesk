@@ -182,6 +182,14 @@ const HYSTERESIS: Duration = Duration::from_millis(3);
 /// nothing real for far longer than establishing one ever should.
 const PROVEN_WITHIN: Duration = Duration::from_secs(20);
 
+/// How long a road left for having carried nothing real stays behind
+/// every other.
+///
+/// It goes on answering its probes, and by them alone it is still the
+/// best there is: taken back at once, it would swallow another
+/// `PROVEN_WITHIN` of the session, over and over.
+const DISTRUSTED_FOR: Duration = Duration::from_secs(30 * 60);
+
 /// Turns the packets a relay brought may win in a row before the socket
 /// is read.
 ///
@@ -300,6 +308,9 @@ struct Candidate {
     probed: Option<Instant>,
     /// What its packets leave this computer through.
     leaving: Leaving,
+    /// When it was left for having carried nothing real, until something
+    /// real crosses it.
+    distrusted: Option<Instant>,
 }
 
 /// A road just taken, and the one it replaces.
@@ -477,17 +488,49 @@ impl Expected {
     }
 
     fn add_road(&mut self, through: Through, leaving: Leaving) -> bool {
-        if self.candidates.iter().any(|known| known.through == through)
-            || (self.candidates.len() >= MOST_CANDIDATES && !through.relayed())
-        {
+        if self.candidates.iter().any(|known| known.through == through) {
             return false;
+        }
+        // Full, the oldest that leads nowhere makes room: a box that
+        // changes this computer's port often enough would otherwise end
+        // up being the one address never tried.
+        if self.candidates.len() >= MOST_CANDIDATES && !through.relayed() {
+            let Some(nowhere) = self.candidates.iter().position(|known| {
+                !known.through.relayed()
+                    && Some(known.through) != self.elected
+                    && !self.paths.iter().any(|path| path.through == known.through)
+            }) else {
+                return false;
+            };
+            self.candidates.remove(nowhere);
         }
         self.candidates.push(Candidate {
             through,
             probed: None,
             leaving,
+            distrusted: None,
         });
         true
+    }
+
+    /// Whether that road was left, not long ago, for having carried
+    /// nothing real.
+    fn is_distrusted(&self, through: Through, now: Instant) -> bool {
+        self.candidates
+            .iter()
+            .find(|known| known.through == through)
+            .and_then(|known| known.distrusted)
+            .is_some_and(|since| now.duration_since(since) < DISTRUSTED_FOR)
+    }
+
+    fn distrust(&mut self, through: Through, since: Option<Instant>) {
+        if let Some(known) = self
+            .candidates
+            .iter_mut()
+            .find(|known| known.through == through)
+        {
+            known.distrusted = since;
+        }
     }
 
     /// What the packets of that road leave this computer through.
@@ -805,6 +848,7 @@ impl Expected {
         if let Some(path) = self.paths.iter_mut().find(|path| path.through == through) {
             path.proven_at = Some(now);
         }
+        self.distrust(through, None);
         self.proven_since = Some(now);
         // A computer whose packets come in is there, whether or not its
         // echoes do: the server losing sight of it, or a probe thrown away
@@ -834,8 +878,13 @@ impl Expected {
     /// list is often the shortest one in it, and choosing on length alone
     /// hands the session to the road that is dying. What makes a road
     /// worth taking is that something comes back on it.
-    fn best(&self) -> Option<&Path> {
-        self.best_among(|path| path.misses == 0)
+    ///
+    /// And a road left for having carried nothing real comes after all of
+    /// that, the relay included: its probes are exactly what it is not to
+    /// be believed on.
+    fn best(&self, now: Instant) -> Option<&Path> {
+        self.best_among(|path| path.misses == 0 && !self.is_distrusted(path.through, now))
+            .or_else(|| self.best_among(|path| path.misses == 0))
             .or_else(|| self.best_among(|_| true))
     }
 
@@ -852,9 +901,12 @@ impl Expected {
     /// The same rule again, a road set aside: the best of every other
     /// one, for a road that has already had its turn and is not to be
     /// its own replacement.
-    fn best_other_than(&self, exclude: Through) -> Option<&Path> {
-        self.best_among(|path| path.misses == 0 && path.through != exclude)
-            .or_else(|| self.best_among(|path| path.through != exclude))
+    fn best_other_than(&self, exclude: Through, now: Instant) -> Option<&Path> {
+        self.best_among(|path| {
+            path.misses == 0 && path.through != exclude && !self.is_distrusted(path.through, now)
+        })
+        .or_else(|| self.best_among(|path| path.misses == 0 && path.through != exclude))
+        .or_else(|| self.best_among(|path| path.through != exclude))
     }
 
     /// Chooses the road in use. Says what changed, if anything did.
@@ -919,9 +971,9 @@ impl Expected {
             });
         let best = match current {
             Some(current) if overdue => self
-                .best_other_than(current.through)
-                .or_else(|| self.best()),
-            _ => self.best(),
+                .best_other_than(current.through, now)
+                .or_else(|| self.best(now)),
+            _ => self.best(now),
         }?;
         let chosen = match current {
             // Nothing answers anywhere, `best` included.
@@ -943,6 +995,8 @@ impl Expected {
             // them.
             Some(current)
                 if !overdue
+                    && self.is_distrusted(current.through, now)
+                        <= self.is_distrusted(best.through, now)
                     && current.misses < MISSES_TO_DIE
                     && current.through.relayed() == best.through.relayed()
                     && match self
@@ -965,6 +1019,9 @@ impl Expected {
         };
         if Some(chosen) == self.elected {
             return None;
+        }
+        if overdue && let Some(left) = self.elected {
+            self.distrust(left, Some(now));
         }
         let taken = Elected {
             before: self.elected,
@@ -2901,6 +2958,84 @@ mod tests {
         }
         assert_eq!(expected.candidates.len(), MOST_CANDIDATES);
         assert!(expected.add_road(Through::Relay(expected.card), Leaving::Card));
+    }
+
+    #[test]
+    fn a_full_list_makes_room_for_a_new_address_and_keeps_the_roads_that_answer() {
+        let now = Instant::now();
+        let mut expected = expecting(now);
+        let address = |port| SocketAddr::from(([192, 0, 2, 1], port));
+        for port in 1..=MOST_CANDIDATES as u16 {
+            assert!(expected.add_candidate(address(port), Leaving::Card));
+        }
+        // The first answers: it is the oldest, and stays.
+        let first = Through::Direct(address(1));
+        let number = expected.number(now);
+        assert!(expected.answered(first, number, Duration::from_millis(5), now));
+        assert!(expected.add_candidate(address(1000), Leaving::Card));
+        assert_eq!(expected.candidates.len(), MOST_CANDIDATES);
+        let known = |through| expected.candidates.iter().any(|c| c.through == through);
+        assert!(known(first));
+        assert!(known(Through::Direct(address(1000))));
+        assert!(!known(Through::Direct(address(2))));
+    }
+
+    #[test]
+    fn a_road_left_for_carrying_nothing_is_not_taken_back_on_its_probes() {
+        // A cable that lets the probes through and swallows the rest, and
+        // a VPN beside it, which carries.
+        let start = Instant::now();
+        let mut expected = expecting(start);
+        let cable: SocketAddr = "192.168.1.20:47000".parse().unwrap();
+        let vpn: SocketAddr = "10.8.0.2:47000".parse().unwrap();
+        expected.add_candidate(cable, Leaving::Card);
+        expected.add_candidate(vpn, Leaving::Tunnel);
+        let (cable, vpn) = (Through::Direct(cable), Through::Direct(vpn));
+        for through in [cable, vpn] {
+            let number = expected.number(start);
+            assert!(expected.answered(through, number, Duration::from_millis(2), start));
+        }
+        assert_eq!(moved(expected.elect(start)), Some((None, cable)));
+        let overdue = start + PROVEN_WITHIN;
+        assert_eq!(moved(expected.elect(overdue)), Some((Some(cable), vpn)));
+        expected.proven(vpn, overdue);
+        // It stays on the VPN, turn after turn.
+        for tick in 1..600 {
+            let at = overdue + Duration::from_millis(100) * tick;
+            expected.proven(vpn, at);
+            assert_eq!(moved(expected.elect(at)), None, "turn {tick}");
+        }
+        // Something real comes by the cable: it is straighter, and
+        // believed again.
+        let mended = overdue + Duration::from_secs(120);
+        expected.proven(cable, mended);
+        assert_eq!(moved(expected.elect(mended)), Some((Some(vpn), cable)));
+    }
+
+    #[test]
+    fn a_direct_road_carrying_nothing_leaves_the_session_to_the_relay() {
+        let start = Instant::now();
+        let mut expected = expecting(start);
+        let address: SocketAddr = "198.51.100.7:47000".parse().unwrap();
+        expected.add_candidate(address, Leaving::Card);
+        let relay = Through::Relay(expected.card);
+        expected.add_road(relay, Leaving::Card);
+        for through in [Through::Direct(address), relay] {
+            let number = expected.number(start);
+            assert!(expected.answered(through, number, Duration::from_millis(9), start));
+        }
+        assert_eq!(
+            moved(expected.elect(start)),
+            Some((None, Through::Direct(address)))
+        );
+        let overdue = start + PROVEN_WITHIN;
+        assert_eq!(
+            moved(expected.elect(overdue)),
+            Some((Some(Through::Direct(address)), relay))
+        );
+        let after = overdue + Duration::from_millis(100);
+        expected.proven(relay, after);
+        assert_eq!(moved(expected.elect(after)), None);
     }
 
     #[test]

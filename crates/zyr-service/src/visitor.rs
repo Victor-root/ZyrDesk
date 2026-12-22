@@ -1,7 +1,10 @@
 //! Who came in through the door, and what they may do on this computer.
 //!
 //! The computers of its account, and those it was told to trust, written
-//! down by hand or met on a network it trusts, may do everything. A
+//! down by hand or met on a network it trusts, may do everything. One of
+//! the account is sent away the moment it is revoked: a computer stolen
+//! with a session open would otherwise keep it for as long as it liked,
+//! the packets going from one to the other with no server between. A
 //! contact's computer came in under a share, and may do what that share
 //! says: watch and hear always, the keyboard and the mouse if they were
 //! lent with it. Read again every second for as long as it is here, so a
@@ -34,9 +37,12 @@ const READ_AGAIN: Duration = Duration::from_secs(1);
 /// Who came in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Visitor {
-    /// A computer of the account, written down here, or met on a network
-    /// this computer trusts.
+    /// A computer written down here, or met on a network this computer
+    /// trusts.
     Trusted,
+    /// A computer of the account, let in by a ticket, for as long as it
+    /// is one.
+    OfTheAccount,
     /// A contact's computer, let in under that share.
     Contact { share: String },
 }
@@ -67,7 +73,7 @@ pub fn recognised(machine: &Machine, peer: Fingerprint) -> Option<Visitor> {
         return Some(Visitor::Trusted);
     }
     match machine.account.admitted_under(peer)? {
-        Grant::Owner => Some(Visitor::Trusted),
+        Grant::Owner => (!machine.account.was_revoked(peer)).then_some(Visitor::OfTheAccount),
         Grant::Share { id } => Some(Visitor::Contact { share: id }),
     }
 }
@@ -169,6 +175,13 @@ pub fn lent_to_a_contact(
         },
         kept_up,
     ))
+}
+
+/// Waits for that computer of the account to be revoked.
+pub async fn revoked(account: Account, device: Fingerprint) {
+    while !account.was_revoked(device) {
+        tokio::time::sleep(READ_AGAIN).await;
+    }
 }
 
 /// Holds back, on its way to the engine, what a contact may not send.

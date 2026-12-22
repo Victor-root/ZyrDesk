@@ -45,8 +45,9 @@ const TAG: &str = "files";
 /// The smallest piece asked for.
 const LEAST_PIECE: usize = 32 * 1024;
 
-/// How long a piece may take to come, asking included, before the next
-/// one is smaller, and how fast it has to for the next one to be larger.
+/// How long a piece may take to come, before the next one is smaller, and
+/// how fast it has to for the next one to be larger: past the time the
+/// quickest took, which is the road's own there and back.
 ///
 /// A piece goes onto the road in one go, and the picture sent just after
 /// it waits for it to pass: on a wire between two rooms that is two
@@ -56,11 +57,15 @@ const LEAST_PIECE: usize = 32 * 1024;
 const TOO_LONG: Duration = Duration::from_millis(20);
 const SHORT: Duration = Duration::from_millis(8);
 
-/// How much to ask for next, a piece of `last` having taken `took`.
-fn next_piece(last: usize, took: Duration) -> usize {
-    if took > TOO_LONG {
+/// How much to ask for next, a piece of `last` having taken `took`, and
+/// the quickest so far `quickest`.
+fn next_piece(last: usize, took: Duration, quickest: &mut Option<Duration>) -> usize {
+    let road = quickest.map_or(took, |quickest| quickest.min(took));
+    *quickest = Some(road);
+    let passing = took - road;
+    if passing > TOO_LONG {
         (last / 2).max(LEAST_PIECE)
-    } else if took < SHORT {
+    } else if passing < SHORT {
         (last * 2).min(A_PIECE)
     } else {
         last
@@ -98,6 +103,9 @@ struct Coming {
     /// first asked for.
     piece: usize,
     asked: Option<Instant>,
+    /// How long the quickest piece took, asking included: about what the
+    /// road costs before a byte of any weight.
+    quickest: Option<Duration>,
     where_they_land: PathBuf,
     since: Instant,
     /// When a piece last landed.
@@ -147,6 +155,7 @@ pub fn coming_in(stamp: Stamp, listed: &Listing, log: &Log) -> Result<(), String
         at: 0,
         piece: LEAST_PIECE,
         asked: None,
+        quickest: None,
         where_they_land,
         since: Instant::now(),
         last_piece: Instant::now(),
@@ -221,7 +230,7 @@ pub fn take(given: &Given, log: &Log) -> Result<bool, String> {
     if let Some(asked) = coming.asked.take()
         && given.bytes.len() == coming.piece
     {
-        coming.piece = next_piece(coming.piece, asked.elapsed());
+        coming.piece = next_piece(coming.piece, asked.elapsed(), &mut coming.quickest);
     }
     let over = coming.at >= coming.listed.files().len();
     say_how_far(coming, over, log);
@@ -386,16 +395,32 @@ mod tests {
 
     #[test]
     fn pieces_grow_on_a_wide_road_and_shrink_on_a_narrow_one() {
-        let mut piece = LEAST_PIECE;
-        for _ in 0..10 {
-            piece = next_piece(piece, Duration::from_millis(2));
+        // A road that takes `bytes_per_ms` and answers after `there_and_back`.
+        let settles_at = |there_and_back: u64, bytes_per_ms: usize| {
+            let (mut piece, mut quickest) = (LEAST_PIECE, None);
+            for _ in 0..20 {
+                let took = Duration::from_millis(there_and_back + (piece / bytes_per_ms) as u64);
+                piece = next_piece(piece, took, &mut quickest);
+            }
+            piece
+        };
+        // A wire between two rooms, and a wide line across a continent:
+        // how far the other computer is says nothing of how wide the road.
+        assert_eq!(settles_at(0, 125_000), A_PIECE);
+        assert_eq!(settles_at(80, 125_000), A_PIECE);
+        // Fifty megabits: a piece passes without holding a picture back.
+        for there_and_back in [2, 80] {
+            let piece = settles_at(there_and_back, 6_250);
+            assert!(piece < A_PIECE, "{piece}");
+            assert!((piece / 6_250) as u64 <= 30, "{piece}");
         }
-        assert_eq!(piece, A_PIECE);
+        // A road that closes up under a large piece brings it back down.
+        let mut quickest = Some(Duration::from_millis(5));
+        let mut piece = A_PIECE;
         for _ in 0..10 {
-            piece = next_piece(piece, Duration::from_millis(60));
+            piece = next_piece(piece, Duration::from_millis(65), &mut quickest);
         }
         assert_eq!(piece, LEAST_PIECE);
-        assert_eq!(next_piece(piece, Duration::from_millis(12)), piece);
     }
 
     #[test]

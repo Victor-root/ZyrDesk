@@ -397,6 +397,22 @@ impl Account {
         admitted.clone()
     }
 
+    /// Whether the account, as this computer last heard of it, no longer
+    /// has that computer among its own: it was revoked, from here or from
+    /// another.
+    ///
+    /// A server out of reach revokes nobody: what was last heard stands.
+    /// Nor does a computer that left its account, which knows of no other.
+    pub fn was_revoked(&self, device: Fingerprint) -> bool {
+        self.snapshot().is_some_and(|snapshot| {
+            snapshot.server.is_some()
+                && !snapshot
+                    .devices
+                    .iter()
+                    .any(|known| known.fingerprint == device)
+        })
+    }
+
     /// To whom this computer is lent under that share, and what they may
     /// do here, for as long as the share stands.
     pub fn lent_under(&self, share: &str) -> Option<(String, Rights)> {
@@ -1710,9 +1726,22 @@ login_attempts_per_minute = 1000
         })
         .await;
 
-        // Revoked from the PC, the laptop forgets its link by itself.
+        // Revoked from the PC, the laptop forgets its link by itself, and
+        // the PC sends it away should it have a session open.
         let laptop_device = laptop.account.standing().unwrap().device;
+        let stolen = laptop.identity.fingerprint();
+        assert!(!pc.account.was_revoked(stolen));
         pc.account.revoke(&laptop_device).await.unwrap();
+        pc.until("the PC still counts the laptop among its own", |account| {
+            account.was_revoked(stolen)
+        })
+        .await;
+        tokio::time::timeout(
+            PATIENCE,
+            crate::visitor::revoked(pc.account.clone(), stolen),
+        )
+        .await
+        .expect("a session of the laptop would have gone on");
         laptop
             .until("the laptop keeps its link", |account| {
                 account.standing().is_none()
@@ -1729,6 +1758,10 @@ login_attempts_per_minute = 1000
         // longer counts it.
         pc.account.detach().await.unwrap();
         assert!(pc.account.standing().is_none());
+        assert!(
+            !pc.account.was_revoked(stolen),
+            "no account, nobody revoked"
+        );
         assert!(
             Link::read(&pc.folder.join("account.conf"))
                 .unwrap()

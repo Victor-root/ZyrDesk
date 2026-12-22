@@ -109,7 +109,16 @@ fn with_alt(with: isize) -> bool {
 
 /// The place Windows gives a key by its name, for the few keystrokes that
 /// arrive without one: its answer carries E0 in its second byte.
+///
+/// It answers in the keyboard's own numbering, and two keys have another
+/// in what a window is told, which is what travels: Num Lock, 0x45 there,
+/// and Pause, which starts with E1.
 fn from_its_name(code: u32) -> Option<(u8, bool)> {
+    match code {
+        0x45 => return Some((0x45, true)),
+        0xE11D => return Some((0x45, false)),
+        _ => {}
+    }
     let scancode = (code & 0xFF) as u8;
     (scancode != 0).then_some((scancode, code & 0xFF00 == 0xE000))
 }
@@ -242,15 +251,17 @@ fn what_the_mouse_did(
 /// Whether what the mouse did for a game goes to it, `held` being the
 /// buttons it holds down there.
 ///
-/// Everything while the hand is on the picture. Elsewhere, only the
-/// release of a button pressed on it: kept back, the game would go on
-/// firing until the same button was pressed and let go of once more.
+/// Everything while the hand is on the picture, and the release of a
+/// button wherever the hand is, if the game saw it pressed: kept back, it
+/// would go on firing until the same button was pressed and let go of
+/// once more. The release of a press it never saw, the click that closed
+/// the menu, is nothing to it.
 fn goes_to_the_game(event: &InputEvent, on_the_picture: bool, held: u8) -> bool {
     match event {
         InputEvent::Button {
             button,
             down: false,
-        } => on_the_picture || held & bit(*button) != 0,
+        } => held & bit(*button) != 0,
         _ => on_the_picture,
     }
 }
@@ -1116,6 +1127,9 @@ mod tests {
         assert_eq!(placed((0, false), || 0x1E), Some((0x1E, false)));
         // The Windows key, typed by a program: E0 5B.
         assert_eq!(placed((0, false), || 0xE05B), Some((0x5B, true)));
+        // Num Lock and Pause, as a window is told of them.
+        assert_eq!(placed((0, false), || 0x45), Some((0x45, true)));
+        assert_eq!(placed((0, false), || 0xE11D), Some((0x45, false)));
         // No place at all is no key to send.
         assert_eq!(placed((0, false), || 0), None);
     }
@@ -1222,14 +1236,12 @@ mod tests {
         ));
         let moved = InputEvent::PointerBy { dx: 1, dy: 1 };
         assert!(!goes_to_the_game(&moved, false, held));
-        // On it, everything is.
-        for event in [
-            button(Button::Left, true),
-            button(Button::Right, false),
-            moved,
-        ] {
+        // On it, everything is, but the release of a press it never saw.
+        for event in [button(Button::Left, true), moved] {
             assert!(goes_to_the_game(&event, true, 0));
         }
+        assert!(goes_to_the_game(&button(Button::Left, false), true, held));
+        assert!(!goes_to_the_game(&button(Button::Right, false), true, held));
     }
 
     #[test]

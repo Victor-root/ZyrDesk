@@ -11,7 +11,7 @@
 //! some, and the service is no place for the code of others.
 
 use std::net::IpAddr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{FILETIME, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
@@ -28,7 +28,7 @@ use windows_sys::Win32::System::ProcessStatus::{
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetProcessHandleCount,
     GetProcessTimes, GetSystemTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    SetThreadPriority, THREAD_PRIORITY_IDLE,
+    SetThreadPriority, THREAD_PRIORITY_LOWEST,
 };
 use zyr_win32::{Handle, read_wide};
 
@@ -45,16 +45,15 @@ pub struct Vitals {
 impl Vitals {
     /// Starts reading.
     ///
-    /// Meant to be called on the thread that will read, which then runs
-    /// only when nothing else would: going through every program on the
-    /// computer takes a few milliseconds, and they must never be taken
-    /// from a picture, nor from the game it shows. The lowest of the
-    /// ordinary priorities is not enough: the service goes before the
-    /// other programs while a session is open, its slowest thread with it.
+    /// Meant to be called on the thread that will read, which then gives
+    /// way to the threads that carry the picture. Not lower still, which
+    /// Windows offers: a thread that only runs when nothing else would can
+    /// be stopped for seconds by a game, and whatever it holds at that
+    /// moment is held against the picture.
     pub fn start() -> Option<Self> {
         // SAFETY: the pseudo-handle of the calling thread, which needs no
         // closing.
-        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE) };
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) };
         Some(Self { before: None })
     }
 
@@ -131,6 +130,14 @@ fn cpu() -> Option<Cpu> {
     })
 }
 
+/// Programs asked in a row before a breath.
+///
+/// Going through all of them takes a few milliseconds, and the service
+/// goes before the other programs while a session is open, a game among
+/// them: taken all at once, that is a frame of it late, once a second.
+const IN_A_ROW: usize = 16;
+const BREATH: Duration = Duration::from_millis(1);
+
 /// Every program that could be asked, and the processor time it has used;
 /// then how many threads this one runs.
 fn programs() -> (Vec<Program>, u32) {
@@ -147,6 +154,7 @@ fn programs() -> (Vec<Program>, u32) {
         ..PROCESSENTRY32W::default()
     };
     let mut programs = Vec::new();
+    let mut asked = 0;
     // SAFETY: an entry of ours, with the size of it said.
     let mut more = unsafe { Process32FirstW(snapshot.0, &mut entry) } != 0;
     while more {
@@ -159,6 +167,10 @@ fn programs() -> (Vec<Program>, u32) {
                 name: read_wide(&entry.szExeFile),
                 time,
             });
+        }
+        asked += 1;
+        if asked % IN_A_ROW == 0 {
+            std::thread::sleep(BREATH);
         }
         // SAFETY: the same entry, still ours.
         more = unsafe { Process32NextW(snapshot.0, &mut entry) } != 0;
@@ -263,7 +275,6 @@ fn card_towards(peer: IpAddr) -> Option<Card> {
 #[cfg(test)]
 mod tests {
     use std::net::UdpSocket;
-    use std::time::Duration;
 
     use super::*;
 

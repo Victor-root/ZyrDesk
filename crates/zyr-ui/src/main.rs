@@ -80,6 +80,7 @@ fn main() {
     let app = app::App::new();
     if let Err(e) = app::open_the_mailbox() {
         journal::note(&format!("ZyrDesk does not start: {e}"));
+        journal::settle();
         return;
     }
     // What the person chose to look at, read again before the window
@@ -89,6 +90,7 @@ fn main() {
     main_window::how_it_was_left();
     if let Err(e) = main_window::open(&app) {
         journal::note(&format!("ZyrDesk does not start: {e}"));
+        journal::settle();
         return;
     }
     theme::on_the_window();

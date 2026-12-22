@@ -42,7 +42,7 @@ use windows_sys::Win32::System::Pipes::{
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, INFINITE, RegisterWaitForSingleObject, UnregisterWaitEx, WT_EXECUTEINWAITTHREAD,
-    WT_EXECUTEONLYONCE,
+    WT_EXECUTEONLYONCE, WaitForSingleObject,
 };
 
 use crate::windows_pipe::with_access;
@@ -375,11 +375,22 @@ impl Transfer {
             if e.raw_os_error() == Some(ERROR_IO_INCOMPLETE as i32) {
                 return None;
             }
-            self.under_way = false;
+            self.ended();
             return Some(Err(e));
         }
-        self.under_way = false;
+        self.ended();
         Some(Ok(moved as usize))
+    }
+
+    /// The operation is over, down to the signal of its event.
+    ///
+    /// The system writes what became of an operation an instant before it
+    /// signals the event. Taken for over in between, the signal would come
+    /// to the next operation, or to a buffer given back.
+    fn ended(&mut self) {
+        // SAFETY: an event of ours, signalled or about to be.
+        unsafe { WaitForSingleObject(self.event.as_raw_handle(), INFINITE) };
+        self.under_way = false;
     }
 }
 

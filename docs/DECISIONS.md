@@ -5066,6 +5066,8 @@ L'interface ne décide rien. Où en est un ordinateur et par quelle route on le 
 
 **Ce qui se voit.** Rien à l'écran, sinon une image un peu plus tôt et plus régulière. Dans le journal, les écritures de la ligne `tunnel` du client et de la ligne `link` de l'hôte. Le gain se lit d'un envoi à l'autre à l'étape « Mesurer ce que coûte le tunnel » de GitHub.
 
+**Mesuré depuis, le banc corrigé.** Sur le même Windows de GitHub, les tubes et le tunnel ajoutent en tout 0,6 à 0,7 ms à un aller-retour à 40 Mb/s, et 0,8 à 0,9 ms à 80 Mb/s, sans un paquet perdu.
+
 ## D339. Changer de débit ne coûte plus d'image clé sur une carte NVIDIA (2026-12-22, pendant MZ)
 
 > Finit ce que [D265](#d265-le-débit-suit-ce-que-la-route-porte-2026-10-10-pendant-mz) laissait à « l'étape suivante », et que [D321](#d321-une-route-large-qui-cale-nest-pas-une-route-pleine-2026-10-22-pendant-mz) a retrouvé dans un journal : c'est cette image clé, floue, qu'on voyait à chaque à-coup.
@@ -5224,6 +5226,20 @@ Un VPN entre deux ordinateurs du même bureau répond presque aussi vite que le 
 **Ce qui est fait.** L'annonce ne se fait plus qu'en IPv4, et la règle du pare-feu de Windows ne laisse entrer sur son port que ce qui vient des réseaux de cet ordinateur. L'appel direct n'écoute que les adresses privées, celles des VPN comprises, et celles des réseaux de ses propres cartes ; le reste n'est ni noté ni même répondu, et le journal le dit une fois. La liste des voisins a une taille maximale.
 
 **Ce qui reste, et qui est un choix à faire.** Sur un réseau qui n'est pas à soi (hôtel, café, école), l'interrupteur activé admet toujours n'importe quel ordinateur présent qui s'annonce comme un ZyrDesk. C'est ce que D17 assumait. Ne faire confiance qu'aux réseaux que Windows classe « privés » le fermerait, au prix d'un réglage de Windows à corriger chez ceux dont le réseau de la maison est classé « public ».
+
+## D351. Un appareil révoqué perd sa session en cours, et ce qu'une relecture a repris de la nuit (2026-12-22, pendant MZ)
+
+> Une relecture indépendante de tous les changements de cette revue. Corrige des points de [D340](#d340-une-vraie-carte-passe-toujours-devant-un-vpn-2026-12-22-pendant-mz), [D341](#d341-une-session-ne-meurt-plus-dune-question-posée-à-côté-ni-du-serveur-2026-12-22-pendant-mz), [D343](#d343-rien-ne-passe-plus-à-côté-de-limage-qui-la-gêne-2026-12-22-pendant-mz) et [D345](#d345-une-image-qui-revient-est-la-même-session-2026-12-22-pendant-mz).
+
+**Révoquer un appareil ne coupait pas sa session en cours.** C'est le plus grave, et c'était vrai avant cette revue. Le serveur annonçait la fin de la session, mais les paquets vont d'un ordinateur à l'autre sans passer par lui, et la connexion continuait sur la route directe. Un portable volé, sa session ouverte, gardait donc l'écran et le clavier. L'ordinateur regardé s'en charge maintenant lui-même, comme il le fait déjà pour un contact : chaque seconde, il regarde si l'appareil est toujours de son compte, et le renvoie sinon. Un serveur injoignable ne révoque personne. Un ordinateur écrit à la main, ou présent sur un réseau de confiance, reste admis à ce titre.
+
+**Une route qui répond sans rien porter** (un câble derrière un boîtier qui laisse passer les petits paquets et jette les gros) était quittée au bout de vingt secondes, puis reprise aussitôt, parce qu'elle est la plus droite. Elle passe maintenant après toutes les autres pendant une demi-heure, ou jusqu'à ce que quelque chose de vrai la traverse.
+
+**Les fichiers collés par Internet** avançaient au pas : la taille des morceaux se réglait sur le temps qu'ils mettaient, distance comprise, et une distance de plus de vingt millisecondes les gardait au plus petit. Seul compte maintenant le temps au-delà de la distance.
+
+**La mesure de l'ordinateur ne tourne plus tout au bout de la file.** À cette place, un jeu qui prend tout le processeur pouvait l'arrêter pendant qu'elle tenait un verrou dont l'image a besoin. Elle passe simplement après les autres fils du service, et reprend son souffle tous les seize programmes pour ne jamais prendre plus d'une fraction de milliseconde à la fois.
+
+**Le reste.** Un tube local attend le signal de fin d'une opération avant d'en commencer une autre. Une session finie pendant une coupure du serveur lui est dite au retour. Le serveur ne compte une absence que depuis la dernière. La liste des adresses à essayer fait de la place aux nouvelles. Verr. Num et Pause envoyés par un clavier à l'écran sont aussi distingués. Un bouton flottant caché le reste au retour de l'image. Ce qui empêche la fenêtre de démarrer est toujours écrit dans le journal.
 
 ## Décisions ouvertes (défauts proposés, à confirmer avant le jalon concerné)
 
