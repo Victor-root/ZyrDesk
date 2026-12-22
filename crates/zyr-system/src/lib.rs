@@ -84,8 +84,8 @@ pub use elevated::run_as_administrator;
 pub use elsewhere::{
     SessionProcess, Vitals, card_of, describe_this_computer, errand, errand_code, leaving,
     lock_this_desktop, pointer_shape, press, run_as_administrator, runs_in, session_on_screen,
-    somebody_signed_in, start_a_helper, start_at_sign_in, start_in_session, still_running,
-    wallpaper_on_screen, whoever_this_is,
+    somebody_signed_in, start_a_helper, start_at_sign_in, start_in_session, started_at_sign_in,
+    still_running, wallpaper_on_screen, whoever_this_is,
 };
 pub use felled::{console_into, tell_what_fells_it};
 #[cfg(windows)]
@@ -109,7 +109,7 @@ pub use pointer::{pointer_drawn_by_its_program, pointer_shape};
 #[cfg(windows)]
 pub use reading::Vitals;
 #[cfg(windows)]
-pub use sign_in::start_at_sign_in;
+pub use sign_in::{start_at_sign_in, started_at_sign_in};
 pub use wifi::{Favouring, favour_latency};
 #[cfg(windows)]
 pub use zyr_win32::still_running;

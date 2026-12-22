@@ -108,6 +108,13 @@ fn main() {
     // Nothing of this product runs while nobody is using it, so opening
     // it is what puts the service back on its feet.
     service::wake_the_service();
+    if zyr_proto::PUBLISHED {
+        match zyr_launch::start_this_one_with_windows() {
+            Ok(false) => {}
+            Ok(true) => journal::note("Windows now starts this copy of ZyrDesk, not the other"),
+            Err(e) => journal::note(&format!("Windows still starts another copy: {e}")),
+        }
+    }
     tray::watch(app.clone());
     // Where a hand last left the floating button, read before any session
     // can ask for it.

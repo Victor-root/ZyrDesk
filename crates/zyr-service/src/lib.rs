@@ -30,6 +30,7 @@ mod incoming;
 mod keeper;
 mod known;
 mod machine;
+mod moving;
 mod outside;
 mod pointer;
 mod preferences;
@@ -46,5 +47,6 @@ mod ways;
 
 pub use clipboard::carry_the_clipboard_here;
 pub use errands::{Desk, StartedFor, do_this_to_the_desk, move_the_speakers, started_for};
+pub use moving::{MovedIn, move_in};
 pub use pointer::follow_the_pointer_here;
 pub use supervisor::{End, StopOrder, Wiring, run};

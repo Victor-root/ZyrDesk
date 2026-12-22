@@ -136,3 +136,7 @@ pub fn start_at_sign_in(_entry: &str, _command: Option<&str>) -> io::Result<()> 
         "this is not Windows: nothing is started at sign-in here",
     ))
 }
+
+pub fn started_at_sign_in(_entry: &str) -> Option<String> {
+    None
+}

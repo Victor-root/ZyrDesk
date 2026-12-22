@@ -5253,6 +5253,22 @@ Un VPN entre deux ordinateurs du même bureau répond presque aussi vite que le 
 
 **Ce qui se voit.** Un réseau de la maison classé « public », ou un VPN que Windows classe ainsi, ne donne plus la confiance : il se passe en « privé » dans les réglages de Windows. Le journal du service le dit : « ... is on a network Windows does not class as private », et une ligne « network » par réseau au démarrage.
 
+## D353. L'installateur est complet, et reprend un ZyrDesk compilé à la main (2026-12-22, pendant MZ)
+
+> Première étape des mises à jour depuis ZyrDesk, demandées par Victor pour ne plus avoir à compiler.
+
+**Ce qui manquait.** L'installateur posait le service et la ligne de commande, jamais la fenêtre : il n'était pas utilisable.
+
+**Ce qui est fait.** Il pose tout le produit, avec ses raccourcis, en anglais ou en français selon Windows. Lancé par-dessus une version installée, il la remplace : le service s'arrête, les fichiers sont remplacés, le service repart. Chaque ancien fichier est renommé avant d'être remplacé et reprend son nom si le nouveau ne passe pas : une installation ratée laisse l'ancienne en marche. C'est aussi lui, en silence, qui fera les mises à jour, pour qu'il n'y ait qu'une façon de poser les fichiers.
+
+**L'ordinateur reste le même.** À la première installation, `zyrdeskd move-in` reprend tout ce qu'avait gardé le ZyrDesk que Windows lance jusque-là, compilé dans un dossier : identité, compte, réglages, ordinateurs connus. Il copie, l'ancien dossier reste entier, et ne touche à rien si la copie installée a déjà servi. L'écran virtuel est prévenu du nouveau dossier, et le démarrage avec Windows suit.
+
+**Les droits.** Le dossier de données est dans `Program Files`, où seuls les administrateurs écrivent, et la fenêtre y garde ses réglages : tous les comptes de l'ordinateur peuvent y écrire, comme dans le dossier d'un projet compilé. La clé privée, elle, n'est plus lisible que du service et des administrateurs, ce qui n'était pas le cas avant.
+
+**Les numéros.** Une version publiée porte le numéro de la compilation de GitHub, un de plus à chaque envoi : 0.1.752 après 0.1.751. Une version compilée à la main reste 0.1.0.
+
+**Vérifié.** Sous Wine avec le vrai service, et à chaque envoi sur un vrai Windows par GitHub : installation, mise à jour par-dessus, service en marche, même identité, désinstallation.
+
 ## Décisions ouvertes (défauts proposés, à confirmer avant le jalon concerné)
 
 - O1 (avant M5). Concurrence de sessions : défaut = 1 spectateur entrant actif avec reprise possible (takeover), plusieurs sessions sortantes autorisées.

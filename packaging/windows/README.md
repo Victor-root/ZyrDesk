@@ -16,15 +16,18 @@ Les guillemets autour de la version sont nécessaires sous PowerShell, qui coupe
 
 ## Ce que l'installateur pose
 
+- `ZyrDesk.exe`, la fenêtre, avec un raccourci dans le menu Démarrer et un sur le bureau, posés à la première installation seulement.
 - `zyrdeskd.exe`, le service. C'est aussi lui qui fait tourner le moteur quand quelqu'un prend la main sur l'ordinateur.
 - `zyr-cli.exe`, la ligne de commande.
-- `vendor\ecran-virtuel`, le pilote d'écran virtuel.
+- `vendor\ecran-virtuel`, le pilote d'écran virtuel, avec sa licence.
 - `vendor\ffmpeg`, les trois fichiers de FFmpeg dont le moteur se sert pour compresser et décompresser l'image et le son, avec le dossier `licenses` qui doit les accompagner (voir `vendor/ffmpeg/README.md`).
 - `LICENSE`, la licence de ZyrDesk.
 
-La fenêtre de ZyrDesk (`ZyrDesk.exe`) n'y est pas encore : elle arrive avec le jalon M4 (voir plus bas).
+Lancé par-dessus une version installée, il la met à jour et garde les données. À la première installation, il reprend l'identité, le compte et les réglages du ZyrDesk que Windows lançait jusque-là, même compilé à la main dans un autre dossier ([D353](../../docs/DECISIONS.md)).
 
-## Vérifier une installation propre (critère de sortie du jalon M0)
+Installation silencieuse : `ZyrDesk-Setup-<version>.exe /S`. Le code de sortie dit ce qui n'a pas marché : 2, un fichier n'a pas pu être remplacé (l'ancien est resté) ; 3, les réglages précédents n'ont pas pu être repris ; 4, le service n'a pas pu être mis en place.
+
+## Vérifier une installation propre (ce que GitHub refait à chaque envoi)
 
 1. Installer : lancer l'exécutable produit, accepter la licence, installer.
 2. Vérifier : `C:\Program Files\ZyrDesk\zyr-cli.exe` existe, `C:\Program Files\ZyrDesk\vendor\ffmpeg` contient les trois fichiers de FFmpeg et leur dossier `licenses`, et l'entrée « ZyrDesk » apparaît dans Applications installées.
@@ -44,10 +47,3 @@ Le FFmpeg livré avec ZyrDesk est sous GPL. Publier l'installateur, c'est donc a
 ## Signature
 
 Les binaires ne sont pas signés : Windows SmartScreen affiche un avertissement « application non reconnue » au premier lancement. C'est le comportement attendu pour un projet open source jeune sans certificat payant. Voir `docs/COMPLIANCE.md`.
-
-## Composants à ajouter
-
-| Jalon | Ajout |
-|---|---|
-| M4 | `ZyrDesk.exe` (interface), raccourcis menu Démarrer |
-| M9 | Installation optionnelle et consentie du pilote d'écran virtuel tiers |

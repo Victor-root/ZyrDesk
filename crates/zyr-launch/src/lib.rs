@@ -82,11 +82,29 @@ pub fn set_the_service_up() -> Result<(), Fact> {
 /// Decides whether the window comes back on its own when the person
 /// signs in.
 pub fn start_with_windows(on: bool) -> Result<(), Fact> {
-    let program =
-        std::env::current_exe().map_err(|e| Fact::new("launch.no_location").with("detail", e))?;
-    let command = format!("\"{}\"", program.display());
+    let command = this_program().map_err(|e| Fact::new("launch.no_location").with("detail", e))?;
     zyr_system::start_at_sign_in(AT_SIGN_IN, on.then_some(command.as_str()))
         .map_err(|e| Fact::new("launch.startup_not_saved").with("detail", e))
+}
+
+/// Has Windows start this copy of the window when the person signs in, if
+/// it starts another now, and says whether it did.
+///
+/// Asked by an installed copy alone: what was chosen in the one built by
+/// hand before it would otherwise go on starting that one.
+pub fn start_this_one_with_windows() -> io::Result<bool> {
+    let command = this_program()?;
+    match zyr_system::started_at_sign_in(AT_SIGN_IN) {
+        Some(started) if started != command => {
+            zyr_system::start_at_sign_in(AT_SIGN_IN, Some(&command)).map(|()| true)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// The command that starts this program.
+fn this_program() -> io::Result<String> {
+    Ok(format!("\"{}\"", std::env::current_exe()?.display()))
 }
 
 /// The service program, beside this one.

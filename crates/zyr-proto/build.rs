@@ -8,6 +8,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The number a published build is given by what publishes it: the last
+/// part of its version, one more at each. A build made by hand has none.
+const RELEASE: &str = "ZYR_RELEASE";
+
 fn main() {
     let commit = git(&["rev-parse", "--short", "HEAD"]);
     let date = git(&["log", "-1", "--format=%cd", "--date=short"]);
@@ -18,6 +22,19 @@ fn main() {
         _ => "unknown".to_string(),
     };
     println!("cargo::rustc-env=ZYR_BUILD={build}");
+
+    println!("cargo::rerun-if-env-changed={RELEASE}");
+    let package = std::env::var("CARGO_PKG_VERSION").expect("cargo names the version");
+    let (version, published) = match std::env::var(RELEASE) {
+        Ok(release) if !release.is_empty() => {
+            let release: u32 = release.parse().expect("a release is a number");
+            let (line, _) = package.rsplit_once('.').expect("a version has three parts");
+            (format!("{line}.{release}"), "yes")
+        }
+        _ => (package, "no"),
+    };
+    println!("cargo::rustc-env=ZYR_VERSION={version}");
+    println!("cargo::rustc-env=ZYR_PUBLISHED={published}");
 
     watch_the_repository();
 }

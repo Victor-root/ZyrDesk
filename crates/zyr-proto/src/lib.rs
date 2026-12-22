@@ -15,8 +15,14 @@ pub mod rights;
 pub mod session;
 pub mod sifting;
 
-/// Product version, the same for every binary in the workspace.
-pub const PRODUCT_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Product version, the same for every binary in the workspace: the
+/// package's, whose last part is the release's number in a published
+/// build.
+pub const PRODUCT_VERSION: &str = env!("ZYR_VERSION");
+
+/// Whether this build was published, rather than made by hand from the
+/// sources: only a published one can be told from a newer one.
+pub const PUBLISHED: bool = matches!(env!("ZYR_PUBLISHED").as_bytes(), b"yes");
 
 /// The code this binary was built from: commit and date.
 ///

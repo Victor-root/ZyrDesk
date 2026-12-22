@@ -4,8 +4,7 @@
 //! Nothing is scattered elsewhere on the machine: the contents can be
 //! read, backed up and erased in one move.
 //!
-//! The `ZYRDESK_DATA` environment variable moves it. The system-wide
-//! location of an installed product comes with the service.
+//! The `ZYRDESK_DATA` environment variable moves it.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -26,22 +25,30 @@ fn resolve_data_dir(override_value: Option<OsString>, root: impl FnOnce() -> Pat
     }
 }
 
+/// The same, for another copy of the product, known by one of its
+/// programs.
+pub fn data_dir_of(program: &Path) -> PathBuf {
+    root_of(program).join("data")
+}
+
 /// Project root: the first ancestor of the executable that holds a
 /// `Cargo.toml`. The executable lives under `target/<profile>/`, so
 /// walking up lands on the repository root whatever the build profile.
 /// Failing that, the executable's own folder.
 fn project_root() -> PathBuf {
-    let Ok(exe) = std::env::current_exe() else {
-        return PathBuf::from(".");
-    };
-    let mut candidate = exe.parent();
+    std::env::current_exe().map_or_else(|_| PathBuf::from("."), |exe| root_of(&exe))
+}
+
+fn root_of(program: &Path) -> PathBuf {
+    let mut candidate = program.parent();
     while let Some(folder) = candidate {
         if folder.join("Cargo.toml").is_file() {
             return folder.to_path_buf();
         }
         candidate = folder.parent();
     }
-    exe.parent()
+    program
+        .parent()
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
 }

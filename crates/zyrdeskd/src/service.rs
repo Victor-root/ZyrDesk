@@ -413,7 +413,15 @@ fn put_the_virtual_screen_in_place(log: Option<&Log>) {
             // have to go back; the supervisor does it as the door opens,
             // after the desk, which is the order everything here puts
             // them back in.
-            write_down_about_the_screen(log, vec!["virtual screen already in place".to_string()]);
+            //
+            // Told again where its settings are: this copy of ZyrDesk may
+            // not be the one that laid it down, and it would go on reading
+            // the sizes the other one wrote.
+            let mut said = vec!["virtual screen already in place".to_string()];
+            if let Err(e) = zyr_screen::settle_in(driver, &paths::virtual_screen_dir()) {
+                said.push(format!("it was not told where its settings are: {e}"));
+            }
+            write_down_about_the_screen(log, said);
             return;
         }
         Ok(false) => {}
@@ -683,13 +691,17 @@ const NEVER_REPORTED: i32 = 1053;
 /// registration on the old path, and Windows then starts a program that
 /// is no longer there or is no longer the right one, without ever saying
 /// which.
-pub fn registered_at() -> Option<std::path::PathBuf> {
+///
+/// As Windows keeps it: a command, its path quoted when it holds a space,
+/// and the arguments after it.
+pub fn registered_at() -> Option<String> {
     let manager =
         ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).ok()?;
     let service = manager
         .open_service(NAME, ServiceAccess::QUERY_CONFIG)
         .ok()?;
-    Some(service.query_config().ok()?.executable_path)
+    let config = service.query_config().ok()?;
+    Some(config.executable_path.to_string_lossy().into_owned())
 }
 
 /// Whether that is Windows saying the service never reported in.
@@ -781,15 +793,19 @@ pub enum Stopped {
     AlreadyStopped,
 }
 
-/// Stops the service.
+/// Stops the service, and waits for it to have stopped: whoever asks is
+/// about to replace its files, or to start it again.
 ///
 /// Asked of a service that already is not running, this is not a
 /// failure: that is the state being asked for, already reached.
 pub fn stop() -> ServiceResult<Stopped> {
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
-    let service = manager.open_service(NAME, ServiceAccess::STOP)?;
+    let service = manager.open_service(NAME, ServiceAccess::STOP | ServiceAccess::QUERY_STATUS)?;
     match service.stop() {
-        Ok(_) => Ok(Stopped::WasRunning),
+        Ok(_) => {
+            wait_until_stopped(&service);
+            Ok(Stopped::WasRunning)
+        }
         Err(e) if reported(&e) == Some(NOT_ACTIVE) => Ok(Stopped::AlreadyStopped),
         Err(e) => Err(e),
     }

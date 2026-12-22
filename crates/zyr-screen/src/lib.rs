@@ -177,6 +177,13 @@ pub fn install(driver: &dyn Driver, package: &Path, home: &Path) -> Result<Done,
     Ok(done)
 }
 
+/// Tells the virtual screen already on this machine to keep its settings
+/// in that folder.
+#[cfg(windows)]
+pub fn settle_in(driver: &dyn Driver, home: &Path) -> Result<(), Trouble> {
+    driver.settle_in(home, &mut Done::default())
+}
+
 /// Takes the virtual screen back off, leaving nothing of it behind.
 ///
 /// `package` is wanted here too, and only to read who signed the driver
@@ -392,6 +399,11 @@ fn the_desktop_settled() -> Option<u128> {
 
 #[cfg(not(windows))]
 pub fn install(_driver: &dyn Driver, _package: &Path, _home: &Path) -> Result<Done, Trouble> {
+    Err(Trouble::NotHere)
+}
+
+#[cfg(not(windows))]
+pub fn settle_in(_driver: &dyn Driver, _home: &Path) -> Result<(), Trouble> {
     Err(Trouble::NotHere)
 }
 

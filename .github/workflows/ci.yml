@@ -146,7 +146,11 @@ jobs:
             -Filter makensis.exe -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $found) { throw "makensis introuvable après l'installation de NSIS" }
           $found.DirectoryName >> $env:GITHUB_PATH
+      # Numbered by this very run: the last part of the version, one more
+      # at each push, is what tells a computer there is a newer one.
       - run: cargo build --release --workspace
+        env:
+          ZYR_RELEASE: ${{ github.run_number }}
       # What a picture pays to cross the product's own pipes and the
       # tunnel, on a real Windows and in release, the only build where the
       # figure means anything. Read and compared from one push to the next,
@@ -163,12 +167,39 @@ jobs:
             & $cli bench client 127.0.0.1 --pair $me --rate $rate --duration 10
           }
           Stop-Process -Id $waiting.Id
-      # The quotes are not decoration: without them, PowerShell splits
-      # -DVERSION=0.1.0 into two arguments and makensis looks for a script
-      # named ".1.0".
+      # The version is asked of the program itself, so that the two cannot
+      # differ. The quotes are not decoration: without them, PowerShell
+      # splits -DVERSION=0.1.0 into two arguments and makensis looks for a
+      # script named ".1.0".
       - name: Construire l'installateur
         working-directory: packaging/windows
-        run: makensis "-DVERSION=0.1.0" zyrdesk-setup.nsi
+        run: |
+          $version = (& ..\..\target\release\zyr-cli.exe --version).Split(" ")[-1].Trim()
+          makensis "-DVERSION=$version" zyrdesk-setup.nsi
+      # Installed for real, over itself the way an update does it, then
+      # taken away: what no test inside the product can see.
+      - name: Installer, mettre à jour, désinstaller
+        run: |
+          $setup = (Get-ChildItem packaging\windows\ZyrDesk-Setup-*.exe).FullName
+          $home_folder = "$env:ProgramFiles\ZyrDesk"
+          foreach ($time in "installation", "update") {
+            $run = Start-Process $setup -ArgumentList "/S" -Wait -PassThru
+            if ($run.ExitCode -ne 0) { throw "$time ended with $($run.ExitCode)" }
+            foreach ($file in "ZyrDesk.exe", "zyrdeskd.exe", "zyr-cli.exe", "vendor\ffmpeg\avcodec-63.dll") {
+              if (-not (Test-Path "$home_folder\$file")) { throw "$file is missing after the $time" }
+            }
+            Start-Sleep -Seconds 3
+            $state = (& "$home_folder\zyrdeskd.exe" status)[0]
+            Get-Content "$home_folder\data\logs\service.log" -Tail 25
+            if ($state -ne "Running") { throw "the service is $state after the $time" }
+            $key = (Get-FileHash "$home_folder\data\identity\device.key").Hash
+            if ($time -eq "update" -and $key -ne $before) { throw "the update changed who this computer is" }
+            $before = $key
+          }
+          Start-Process "$home_folder\Uninstall.exe" -ArgumentList "/S" -Wait
+          Start-Sleep -Seconds 10
+          if (Get-Service ZyrDesk -ErrorAction SilentlyContinue) { throw "the service is still there" }
+          if (Test-Path "$home_folder\ZyrDesk.exe") { throw "the program is still there" }
       - uses: actions/upload-artifact@v7
         with:
           name: zyrdesk-setup

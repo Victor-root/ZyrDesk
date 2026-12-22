@@ -38,6 +38,9 @@ struct Cli {
 enum Command {
     /// Registers the service and starts it, in one go
     Setup,
+    /// Takes over the identity and the settings of the copy of ZyrDesk
+    /// Windows starts now, when this one never ran
+    MoveIn,
     /// Registers the service with Windows, started automatically
     Install,
     /// Removes the service
@@ -134,6 +137,32 @@ fn run(command: Command) -> ExitCode {
                 failure("setting up the service", reason)
             }
         },
+        Command::MoveIn => {
+            let Some(command) = service::registered_at() else {
+                println!("No other copy of ZyrDesk on this computer.");
+                return ExitCode::SUCCESS;
+            };
+            match zyr_service::move_in(&command, &zyr_proto::paths::data_dir()) {
+                Ok(moved) => {
+                    let said = match moved {
+                        zyr_service::MovedIn::From { data, files } => {
+                            format!("{files} files taken over from {}", data.display())
+                        }
+                        zyr_service::MovedIn::Nothing => "nothing to take over".to_string(),
+                        zyr_service::MovedIn::AlreadyAtHome => {
+                            "this copy already has its own identity and settings".to_string()
+                        }
+                    };
+                    noted(&said);
+                    println!("{said}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    noted(&format!("the other copy could not be taken over: {e}"));
+                    failure("taking over the other copy", e)
+                }
+            }
+        }
         Command::Install => match service::install() {
             Ok(service::Installed::Registered) => {
                 println!("Service installed. It is waiting to be started.");
@@ -262,7 +291,7 @@ fn absent_or(error: &windows_service::Error, context: &str) -> ExitCode {
         eprintln!("The ZyrDesk service was started and never answered.");
         match service::registered_at() {
             Some(program) => {
-                eprintln!("  Windows starts this one:\n    {}", program.display());
+                eprintln!("  Windows starts this one:\n    {program}");
                 eprintln!(
                     "  If it is not the program you have just built, register it again,\n  in an administrator window:\n    zyrdeskd setup"
                 );

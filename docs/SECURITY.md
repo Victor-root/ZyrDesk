@@ -51,7 +51,7 @@ Asymétrie du protocole, à ne pas confondre avec une faille : le client présen
 
 | Secret | Où | Protection |
 |---|---|---|
-| Clé privée d'appareil | Profil du service | Prévue : DPAPI dans le profil SYSTEM (PAS DPAPI « machine », que tout utilisateur local peut déchiffrer) + ACL SYSTEM et Administrateurs. Aujourd'hui en clair dans `data\identity` |
+| Clé privée d'appareil | `data/identity`, lisible du service et des administrateurs seuls dans une version installée ([D353](DECISIONS.md)) | Prévue : DPAPI dans le profil SYSTEM (PAS DPAPI « machine », que tout utilisateur local peut déchiffrer) + ACL SYSTEM et Administrateurs. Aujourd'hui en clair dans `data\identity` |
 | Jeton d'appareil (lien de compte) | Profil du service, `data/account.conf` | Même protection que la clé privée d'appareil, et même limite tant que la DPAPI n'est pas en place ; jalon M5 |
 | Jeton de compte (une heure, gestes du compte) | Service, en mémoire le temps d'une action | Jamais écrit ; la fenêtre ne tient aucun jeton |
 
