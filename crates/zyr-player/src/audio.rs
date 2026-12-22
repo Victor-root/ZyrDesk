@@ -190,7 +190,7 @@ impl Sound {
     fn die_away(&mut self) {
         let dying = DYING.min(self.pending.len() / 2);
         self.pending = (0..dying)
-            .zip(self.pending.chunks_exact(2).rev())
+            .zip(self.pending.as_chunks::<2>().0.iter().rev())
             .flat_map(|(at, frame)| {
                 let loud = 1.0 - (at + 1) as f32 / dying as f32;
                 [frame[0] * loud, frame[1] * loud]
@@ -219,8 +219,10 @@ impl Sound {
 fn melted(mut first: Vec<f32>, second: &[f32]) -> Vec<f32> {
     let frames = first.len().min(second.len()) / 2;
     for (at, (frame, after)) in first
-        .chunks_exact_mut(2)
-        .zip(second.chunks_exact(2))
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(second.as_chunks::<2>().0)
         .enumerate()
     {
         let along = (at + 1) as f32 / frames as f32;
@@ -341,7 +343,7 @@ mod tests {
         assert_eq!(both[PACKET - 2], (2 * frames - 1) as f32);
         assert_eq!(both[PACKET - 1], -((2 * frames - 1) as f32));
         // And climbs all the way, twice as fast.
-        for pair in both.chunks_exact(2).collect::<Vec<_>>().windows(2) {
+        for pair in both.as_chunks::<2>().0.windows(2) {
             assert!(pair[1][0] > pair[0][0]);
         }
     }

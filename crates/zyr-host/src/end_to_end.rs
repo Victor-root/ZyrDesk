@@ -480,7 +480,9 @@ async fn a_session_streams_pictures_a_player_decodes_and_follows_every_change() 
     let rate = (pictures.len() - 2) as f64 / span.as_secs_f64();
     assert!(rate < 36.0, "{rate:.1} pictures a second");
 
-    // A lost frame is answered with a key frame at once.
+    // A lost frame is answered with a key frame at once: counted in
+    // pictures, which a computer busy elsewhere for a moment makes fewer
+    // of, where a clock would blame the engine for that moment.
     let last = pictures.last().unwrap().frame;
     far.player(ToEngineControl::Recover {
         stream: first,
@@ -499,9 +501,9 @@ async fn a_session_streams_pictures_a_player_decodes_and_follows_every_change() 
         }
     };
     assert!(
-        key.at - asked < Duration::from_millis(150),
-        "{:?}",
-        key.at - asked
+        key.frame - last <= 5,
+        "{} pictures after it was asked for",
+        key.frame - last
     );
 
     // A recover for a stream that is not the current one is left alone.
