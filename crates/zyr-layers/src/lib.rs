@@ -14,7 +14,8 @@
 //!   filmed to the picture drawn, and the one link each half of the
 //!   engine has to the service of its computer;
 //! - the network and the accounts: `zyr-transport`, `zyr-tunnel`,
-//!   `zyr-lan`, `zyr-broker` and `zyr-account`;
+//!   `zyr-lan`, `zyr-broker`, `zyr-account`, and `zyr-update`, the
+//!   versions published;
 //! - the product speaking to itself: `zyr-control`, the conversation
 //!   between the window and the service, `zyr-session`, which opens a
 //!   session, `zyr-launch`, how the product's programs
@@ -106,6 +107,7 @@ mod tests {
         ),
         ("zyr-lan", Network, &["zyr-proto"]),
         ("zyr-broker", Network, &["zyr-proto"]),
+        ("zyr-update", Network, &["zyr-proto"]),
         (
             "zyr-account",
             Network,
@@ -140,6 +142,7 @@ mod tests {
                 "zyr-system",
                 "zyr-transport",
                 "zyr-tunnel",
+                "zyr-update",
                 "zyr-win32",
             ],
         ),

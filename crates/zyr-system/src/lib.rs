@@ -83,9 +83,9 @@ pub use elevated::run_as_administrator;
 #[cfg(not(windows))]
 pub use elsewhere::{
     SessionProcess, Vitals, card_of, describe_this_computer, errand, errand_code, leaving,
-    lock_this_desktop, pointer_shape, press, run_as_administrator, runs_in, session_on_screen,
-    somebody_signed_in, start_a_helper, start_at_sign_in, start_in_session, started_at_sign_in,
-    still_running, wallpaper_on_screen, whoever_this_is,
+    lock_this_desktop, open_for_the_person, pointer_shape, press, run_as_administrator, runs_in,
+    session_on_screen, somebody_signed_in, start_a_helper, start_at_sign_in, start_in_session,
+    started_at_sign_in, still_running, wallpaper_on_screen, whoever_this_is,
 };
 pub use felled::{console_into, tell_what_fells_it};
 #[cfg(windows)]
@@ -99,8 +99,9 @@ pub use neighbour::card_of;
 pub use networks::{Class, Network, Networks};
 #[cfg(windows)]
 pub use onscreen::{
-    SessionProcess, errand, errand_code, lock_this_desktop, runs_in, session_on_screen,
-    somebody_signed_in, start_a_helper, start_in_session, wallpaper_on_screen, whoever_this_is,
+    SessionProcess, errand, errand_code, lock_this_desktop, open_for_the_person, runs_in,
+    session_on_screen, somebody_signed_in, start_a_helper, start_in_session, wallpaper_on_screen,
+    whoever_this_is,
 };
 #[cfg(windows)]
 pub use person::{Wallpaper, name_of_the_person, wallpaper};
@@ -179,6 +180,26 @@ pub enum Refusal {
     NotWaited,
     /// It finished without Windows saying how.
     NoExitCode,
+}
+
+/// Starts a program and leaves it to its own life: nothing waits for it,
+/// and it goes on when this one ends.
+pub fn start_apart(program: &Path, arguments: &[&str]) -> io::Result<()> {
+    let mut command = Command::new(program);
+    command
+        .args(arguments)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+
+        /// What keeps it from sharing a console, and going with it.
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        command.creation_flags(DETACHED_PROCESS);
+    }
+    command.spawn().map(|_| ())
 }
 
 /// Runs a program and waits for what it says, with no console window

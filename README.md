@@ -68,6 +68,10 @@ zyrdeskd stop        # l'arrêter, avant de recompiler
 zyrdeskd uninstall   # le retirer
 ```
 
+## Installer sans compiler
+
+La dernière version est dans les [Releases](https://github.com/Victor-root/ZyrDesk/releases) (`ZyrDesk-Setup-0.1.N.exe`), et se met ensuite à jour depuis sa fenêtre ([D355](docs/DECISIONS.md)).
+
 ## Construire
 
 Prérequis : Rust stable.
@@ -86,7 +90,7 @@ cd ZyrDesk
 cargo build --release
 ```
 
-Pour se mettre à jour ensuite : `git pull`, puis `cargo build --release`. C'est tout. FFmpeg, dont le moteur se sert pour compresser et décompresser l'image et le son, est livré avec le dépôt, déjà compilé, dans `vendor/ffmpeg` ([vendor/ffmpeg/README.md](vendor/ffmpeg/README.md)) : rien d'autre à télécharger ni à compiler.
+Pour mettre à jour une version compilée ainsi : `git pull`, puis `cargo build --release`. C'est tout. FFmpeg, dont le moteur se sert pour compresser et décompresser l'image et le son, est livré avec le dépôt, déjà compilé, dans `vendor/ffmpeg` ([vendor/ffmpeg/README.md](vendor/ffmpeg/README.md)) : rien d'autre à télécharger ni à compiler.
 
 Les essais se lancent par `cargo test --workspace`. Sous Windows, ceux du moteur prennent le FFmpeg du dépôt ; sous Linux, ils demandent une compilation des mêmes sources pour Linux, par `bash packaging/ffmpeg/build.sh linux <dossier>`, puis `ZYR_FFMPEG_DIR=<dossier>/lib cargo test --workspace`.
 

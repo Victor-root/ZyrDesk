@@ -38,7 +38,7 @@ Chaque brique n'utilise que des briques de sa couche ou des couches du dessous (
 |---|---|---|
 | Programmes | `zyr-ui`, `zyrdeskd`, `zyr-cli`, `zyr-server` | Assemblent le reste ; rien ne les utilise |
 | Produit | `zyr-control`, `zyr-session`, `zyr-launch`, `zyr-service` | Le produit qui se parle à lui-même : fenêtre et service, ouverture et reprise d'une session, mise en route des programmes, logique du service |
-| Réseau et comptes | `zyr-transport`, `zyr-tunnel`, `zyr-lan`, `zyr-broker`, `zyr-account` | La connexion entre deux ordinateurs, le réseau local, le serveur |
+| Réseau et comptes | `zyr-transport`, `zyr-tunnel`, `zyr-lan`, `zyr-broker`, `zyr-account`, `zyr-update` | La connexion entre deux ordinateurs, le réseau local, le serveur, les versions publiées |
 | Moteur | `zyr-media`, `zyr-codec`, `zyr-link`, `zyr-host`, `zyr-player` | L'image, le son et les entrées, de l'écran filmé à l'image affichée |
 | Plateforme | `zyr-clipboard`, `zyr-draw`, `zyr-screen`, `zyr-sound`, `zyr-system`, `zyr-win32` | Ce que Windows fait pour le produit (dont son presse-papiers), et ce avec quoi il est dessiné. Elles répondent, elles ne décident rien pour le produit |
 | Base | `zyr-proto`, `zyr-i18n` | Les valeurs que tout le monde partage, et les mots |
@@ -68,6 +68,7 @@ Une nouvelle brique ne naît que pour une responsabilité qui a sa propre raison
 | Une question de la fenêtre au service | un message de `zyr-control` ; jamais un fichier écrit par l'un et lu par l'autre |
 | Ce qu'un service demande à l'ordinateur d'en face | le canal ZyrDesk du tunnel (`zyr-tunnel`, `aside.rs`) |
 | La connexion, le relais, la course entre plusieurs adresses | `zyr-transport`, seul à nommer `quinn` |
+| Les versions publiées sur GitHub, et l'installateur rapporté | `zyr-update`, qui n'exécute rien ; le service décide et installe |
 | Ce que le service et le serveur se disent | `zyr-broker` ; le lien de compte vivant dans `zyr-account` |
 | L'image, le son, le clavier et la souris en route | le moteur, et seulement pour une raison de moteur |
 | Ce qui se voit dans la fenêtre | `zyr-ui` : `shell/` (le programme, sa fenêtre, l'icône près de l'horloge, le journal, le thème, les réglages, les raccourcis, les questions au service), `home/` (l'accueil), `session/` (l'interface de session) |
@@ -127,7 +128,7 @@ Une nouvelle brique ne naît que pour une responsabilité qui a sa propre raison
 
 - Tout se compile et s'essaie sous Linux comme sous Windows : la CI fait les deux.
 - Les briques de plateforme répondent honnêtement hors de Windows, par un « pas ici », pour que la logique qui s'en sert soit essayée partout.
-- Aucun code propre à Windows dans la logique du produit et du réseau (`zyr-service`, `zyr-session`, `zyr-launch`, `zyr-tunnel`, `zyr-transport`, `zyr-account`, `zyr-broker`, `zyr-lan`) : pas de fonction écrite en deux exemplaires, une pour Windows et une pour ailleurs.
+- Aucun code propre à Windows dans la logique du produit et du réseau (`zyr-service`, `zyr-session`, `zyr-launch`, `zyr-tunnel`, `zyr-transport`, `zyr-account`, `zyr-broker`, `zyr-lan`, `zyr-update`) : pas de fonction écrite en deux exemplaires, une pour Windows et une pour ailleurs.
 
 ## Performance et sécurité
 

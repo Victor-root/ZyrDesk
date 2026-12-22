@@ -77,6 +77,19 @@ pub fn its_canvas() -> isize {
     window::handle()
 }
 
+/// Shows how this computer stands with the published versions.
+pub fn update_stands(app: &App, standing: zyr_control::Updating) {
+    seen::update_stands(standing);
+    redraw(app);
+}
+
+/// Says that an update went through, to whoever has just seen the window
+/// close and open again.
+pub fn updated(app: &App, version: &str) {
+    state().tell_news(zyr_i18n::say!("update.done", version = version));
+    redraw(app);
+}
+
 /// Asks for a frame, from any thread.
 pub fn redraw(app: &App) {
     if window::handle() == 0 {

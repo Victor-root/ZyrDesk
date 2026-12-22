@@ -616,19 +616,48 @@ pub fn errand_code(arguments: &[String], refused: &str) -> io::Result<(u32, Erra
     let session =
         session_on_screen().ok_or_else(|| io::Error::other("no session owns the screen"))?;
     let asked_at = Instant::now();
-    let ourselves = std::env::current_exe()?;
     let token = service_token_for(session)?;
-    let environment = environment_of(&token)?;
+    let asking = start_free(&token, command_line(&std::env::current_exe()?, arguments))?;
+    let running_at = Instant::now();
 
-    let mut line = command_line(&ourselves, arguments);
+    // Safe: the handle is valid, and the wait is bounded.
+    let waited = unsafe { WaitForSingleObject(asking.0, ASKING.as_millis() as u32) };
+    if waited != WAIT_OBJECT_0 {
+        return Err(io::Error::new(io::ErrorKind::TimedOut, refused.to_string()));
+    }
+    let mut code: u32 = 0;
+    // Safe: the handle is valid and the code is written into a local.
+    if unsafe { GetExitCodeProcess(asking.0, &mut code) } == 0 {
+        return Err(refusal_of("GetExitCodeProcess"));
+    }
+    Ok((
+        code,
+        Errand {
+            started: running_at - asked_at,
+            answered: running_at.elapsed(),
+        },
+    ))
+}
+
+/// Opens a program of ours on the screen, for the person there and with
+/// their rights, and leaves it to its own life.
+pub fn open_for_the_person(program: &Path) -> io::Result<()> {
+    let session =
+        session_on_screen().ok_or_else(|| io::Error::other("no session owns the screen"))?;
+    start_free(&the_person_at(session)?, command_line(program, &[])).map(|_| ())
+}
+
+/// Starts that command line under that token, on the desktop of its
+/// session, held by nothing: it outlives this program if it likes.
+fn start_free(token: &Handle, mut line: Vec<u16>) -> io::Result<Handle> {
+    let environment = environment_of(token)?;
     let mut desktop: Vec<u16> = wide(DESKTOP);
-
-    let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
-    startup.cb = size_of::<STARTUPINFOW>() as u32;
-    startup.lpDesktop = desktop.as_mut_ptr();
-
-    let mut started: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-
+    let startup = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        lpDesktop: desktop.as_mut_ptr(),
+        ..STARTUPINFOW::default()
+    };
+    let mut started = PROCESS_INFORMATION::default();
     // Safe: every buffer lives until the call returns, and both handles
     // it hands back are taken in charge straight away.
     let obtained = unsafe {
@@ -649,27 +678,8 @@ pub fn errand_code(arguments: &[String], refused: &str) -> io::Result<(u32, Erra
     if obtained == 0 {
         return Err(refusal_of("CreateProcessAsUserW"));
     }
-    let asking = Handle(started.hProcess);
     drop(Handle(started.hThread));
-    let running_at = Instant::now();
-
-    // Safe: the handle is valid, and the wait is bounded.
-    let waited = unsafe { WaitForSingleObject(asking.0, ASKING.as_millis() as u32) };
-    if waited != WAIT_OBJECT_0 {
-        return Err(io::Error::new(io::ErrorKind::TimedOut, refused.to_string()));
-    }
-    let mut code: u32 = 0;
-    // Safe: the handle is valid and the code is written into a local.
-    if unsafe { GetExitCodeProcess(asking.0, &mut code) } == 0 {
-        return Err(refusal_of("GetExitCodeProcess"));
-    }
-    Ok((
-        code,
-        Errand {
-            started: running_at - asked_at,
-            answered: running_at.elapsed(),
-        },
-    ))
+    Ok(Handle(started.hProcess))
 }
 
 /// The token of whoever is signed in at that session.

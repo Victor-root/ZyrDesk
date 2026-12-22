@@ -3215,6 +3215,7 @@ dependencies = [
  "zyr-system",
  "zyr-transport",
  "zyr-tunnel",
+ "zyr-update",
  "zyr-win32",
 ]
 
@@ -3292,6 +3293,17 @@ dependencies = [
  "zyr-session",
  "zyr-system",
  "zyr-win32",
+]
+
+[[package]]
+name = "zyr-update"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "ureq",
+ "zyr-proto",
 ]
 
 [[package]]

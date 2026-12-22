@@ -46,6 +46,8 @@ mod home {
     pub fn failed(_app: &App, _why: &Fact) {}
     pub fn knocked(_app: &App, _id: u64, _who: String, _rights: zyr_proto::rights::Rights) {}
     pub fn no_longer_knocking(_app: &App, _id: u64) {}
+    pub fn update_stands(_app: &App, _standing: zyr_control::Updating) {}
+    pub fn updated(_app: &App, _version: &str) {}
 }
 
 // A session, as this program opens it, plays it and dresses its picture:
@@ -55,7 +57,7 @@ mod session;
 use session::floating;
 #[cfg(windows)]
 use shell::win32;
-use shell::{app, icon, journal, knocks, main_window, service, shortcuts, theme, tray};
+use shell::{app, icon, journal, knocks, main_window, service, shortcuts, theme, tray, updates};
 
 fn main() {
     // Two ZyrDesk running at once would put two floating buttons on the
@@ -133,6 +135,8 @@ fn main() {
     // been woken up.
     #[cfg(windows)]
     home::raise(&app);
+    // Once the home window is there to show it.
+    updates::watch(app.clone());
     main_window::show_as_it_was_left();
 
     app::run();

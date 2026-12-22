@@ -25,6 +25,7 @@ use crate::known;
 use crate::machine::Machine;
 use crate::supervisor::{StopOrder, Wiring};
 use crate::transfer;
+use crate::updates::Updates;
 use crate::ways::Knock;
 
 /// The desk, open. Dropping it closes the channel.
@@ -68,6 +69,8 @@ pub struct Answering {
     /// can take the service with it without asking Windows, which would
     /// mean an administrator prompt at every quit.
     pub order: StopOrder,
+    /// This computer's version, and the way to the next.
+    pub updates: Updates,
     /// Whether Windows starts the service on its own, which only the
     /// program that registered it can say or change.
     pub wiring: Wiring,
@@ -690,6 +693,15 @@ async fn one(request: Request, answering: &Answering) -> Answer {
                 Answer::Refused(Fact::new("setting.at_boot_not_saved").with("detail", reason))
             }
         },
+        Request::Update => Answer::Update(answering.updates.standing()),
+        Request::LookForUpdate => {
+            answering.updates.look();
+            Answer::Done
+        }
+        Request::InstallUpdate => {
+            answering.updates.install();
+            Answer::Done
+        }
         Request::Stop => {
             answering.log.write("stop asked for by the interface");
             answering.order.ask_for_a_stop();
@@ -845,6 +857,7 @@ mod tests {
                     fingerprint,
                     machine: machine.clone(),
                     order: StopOrder::new(),
+                    updates: Updates::new(),
                     wiring: Wiring {
                         engine_missing_from: |_| Vec::new(),
                         starts_with_windows: || false,

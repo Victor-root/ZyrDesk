@@ -92,6 +92,10 @@ pub fn start_a_helper(_arguments: &[String], _whose: Whose) -> io::Result<Sessio
     Err(not_here())
 }
 
+pub fn open_for_the_person(_program: &Path) -> io::Result<()> {
+    Err(not_here())
+}
+
 /// Nobody to ask: every road is taken for a straight one.
 pub fn leaving(_to: std::net::IpAddr) -> zyr_proto::net::Leaving {
     zyr_proto::net::Leaving::default()

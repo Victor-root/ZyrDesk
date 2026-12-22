@@ -14,6 +14,7 @@ zyr-clipboard.workspace = true
 zyr-draw.workspace = true
 zyr-transport.workspace = true
 zyr-tunnel.workspace = true
+zyr-update.workspace = true
 zyr-control.workspace = true
 zyr-link.workspace = true
 zyr-lan.workspace = true

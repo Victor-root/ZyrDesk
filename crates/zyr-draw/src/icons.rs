@@ -476,6 +476,13 @@ pub const FOLDER: Icon = tabler(&[Stroke::SvgPath(
     "M5 19l2.757 -7.351a1 1 0 0 1 .936 -.649h12.307a1 1 0 0 1 .986 1.164l-.996 5.211a2 2 0 0 1 -1.964 1.625h-14.026a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v2",
 )]);
 
+/// Tabler « download ».
+pub const DOWNLOAD: Icon = tabler(&[
+    Stroke::SvgPath("M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2"),
+    Stroke::SvgPath("M7 11l5 5l5 -5"),
+    Stroke::SvgPath("M12 4l0 12"),
+]);
+
 /// Tabler « refresh ».
 pub const REFRESH: Icon = tabler(&[
     Stroke::SvgPath("M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4"),

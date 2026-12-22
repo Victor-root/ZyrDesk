@@ -5281,6 +5281,22 @@ Un VPN entre deux ordinateurs du même bureau répond presque aussi vite que le 
 
 **Pas de clé de signature.** La question s'est posée. Tout vient du même dépôt GitHub : une clé rangée dans ses réglages serait à la portée de qui le contrôle, et ne protégerait que de ce que protègent déjà la liaison chiffrée et l'empreinte que GitHub donne de chaque fichier. Elle deviendra utile le jour où les fichiers passeront par ailleurs. **Ce qui protège les ordinateurs, c'est donc le compte GitHub** : qui le tient peut publier une version.
 
+## D355. ZyrDesk se met à jour depuis sa fenêtre (2026-12-22, pendant MZ)
+
+> Troisième étape, après [D353](#d353-linstallateur-est-complet-et-reprend-un-zyrdesk-compilé-à-la-main-2026-12-22-pendant-mz) et [D354](#d354-chaque-envoi-qui-passe-tous-les-essais-devient-une-version-publiée-2026-12-22-pendant-mz). Donne sa fonction au « Tout est à jour » grisé du plan de l'accueil. Le relais par le serveur, envisagé, est écarté par Victor : GitHub suffit.
+
+**Ce qui se voit.** En bas de la barre de gauche, une ligne dit où en est cet ordinateur : « Tout est à jour », « Mise à jour disponible », le pourcentage du téléchargement. Un clic ouvre le reste : la version installée, ce que change la nouvelle, et « Mettre à jour ». ZyrDesk télécharge, se ferme, s'installe et se rouvre tout seul en disant que c'est fait. Une bulle près de l'horloge prévient une fois par version, la fenêtre étant le plus souvent fermée.
+
+**Rien ne s'installe sans un clic, ni pendant une session.** Une session ouverte dans un sens ou dans l'autre fait attendre la mise à jour, téléchargement compris, et elle part toute seule à la fin. On peut donc la demander depuis une session sur l'ordinateur d'en face.
+
+**Qui fait quoi.** Une brique nouvelle, `zyr-update`, sait lire les versions publiées et rapporter un installateur ; elle a sa raison d'être, parler à GitHub, et n'exécute rien. Le service cherche (à son démarrage, puis toutes les quatre heures), décide et lance l'installateur, ce que Windows lui permet sans demander d'autorisation. La fenêtre montre et transmet (`PROTOCOL` 41).
+
+**Ce qui est vérifié avant d'installer.** Le fichier vient du dépôt de ZyrDesk, par une liaison chiffrée, pèse ce que GitHub annonce et porte l'empreinte que GitHub donne ; sinon il est jeté. Il est posé à côté des programmes et non dans les données, où tous les comptes de l'ordinateur peuvent écrire.
+
+**Si l'installation échoue**, l'ancienne version repart ([D353](#d353-linstallateur-est-complet-et-reprend-un-zyrdesk-compilé-à-la-main-2026-12-22-pendant-mz)). Le service qui s'arrête laisse une note de la version où il allait ; celui qui démarre la lit, dit si c'est fait ou non, et rouvre la fenêtre.
+
+**Un ZyrDesk compilé à la main ne se met pas à jour** : il le dit, et mène aux versions publiées.
+
 ## Décisions ouvertes (défauts proposés, à confirmer avant le jalon concerné)
 
 - O1 (avant M5). Concurrence de sessions : défaut = 1 spectateur entrant actif avec reprise possible (takeover), plusieurs sessions sortantes autorisées.

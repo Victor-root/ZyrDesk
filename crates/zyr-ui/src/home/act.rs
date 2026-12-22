@@ -70,6 +70,7 @@ pub fn act(app: &App, target: Target) {
             }
         }
         Target::Details => dialogs::open(app, Dialog::Details),
+        Target::Update => dialogs::open(app, Dialog::Updating),
         Target::Connect(fingerprint) => connect(app, &fingerprint, false),
         Target::Wake(fingerprint) => wake(app, fingerprint),
         Target::Menu(menu) => {

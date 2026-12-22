@@ -21,6 +21,9 @@ pub struct Credit {
 /// Where the product's own code is read.
 pub const SOURCE: &str = "https://github.com/Victor-root/ZyrDesk";
 
+/// Where its versions are published.
+pub const RELEASES: &str = "https://github.com/Victor-root/ZyrDesk/releases";
+
 /// The product's own licence.
 pub const OWN_LICENCE: &str = include_str!("../../../../LICENSE");
 
@@ -143,6 +146,7 @@ pub fn text_of(rank: usize) -> Option<(&'static str, &'static str)> {
 /// at all.
 pub fn is_ours(link: &str) -> bool {
     link == SOURCE
+        || link == RELEASES
         || CREDITS.iter().any(|credit| credit.link == link)
         || STUDIED.iter().any(|(_, studied)| *studied == link)
 }

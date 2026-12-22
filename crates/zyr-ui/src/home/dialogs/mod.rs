@@ -16,6 +16,7 @@ mod knocking;
 mod licence;
 mod renaming;
 mod signin;
+mod updating;
 
 use zyr_draw::Rect;
 use zyr_draw::design::{self, Colour};
@@ -92,7 +93,7 @@ pub fn fields_of(dialog: &Dialog) -> &'static [Field] {
         Dialog::Inviting => &[Field::User],
         Dialog::Knock { .. } => &[],
         Dialog::Journal { .. } => &[Field::Sift],
-        Dialog::Details | Dialog::Licence(_) => &[],
+        Dialog::Details | Dialog::Licence(_) | Dialog::Updating => &[],
     }
 }
 
@@ -152,6 +153,7 @@ pub fn confirm(app: &App) {
         Some(Dialog::Renaming { .. }) => renaming::confirm(app),
         Some(Dialog::Inviting) => inviting::confirm(app),
         Some(Dialog::Knock { .. }) => knocking::confirm(app),
+        Some(Dialog::Updating) => updating::confirm(app),
         // Enter in the sift reads again at once, without waiting for
         // the pause after the last letter.
         Some(Dialog::Journal { .. }) => journal::reread(app, After::Show),
@@ -172,6 +174,7 @@ fn shape(painter: &Painter, dialog: &Dialog) -> Shape {
         Dialog::Knock { id, who, .. } => knocking::shape(*id, who),
         Dialog::Journal { of } => journal::shape(painter, of.as_ref()),
         Dialog::Licence(rank) => licence::shape(*rank),
+        Dialog::Updating => updating::shape(painter),
     }
 }
 
@@ -185,6 +188,7 @@ fn inside(painter: &mut Painter, dialog: &Dialog, at: Rect, window_height: f32) 
         Dialog::Knock { rights, .. } => knocking::draw(painter, at, *rights),
         Dialog::Journal { .. } => journal::draw(painter, at, window_height),
         Dialog::Licence(rank) => licence::draw(painter, at, *rank, window_height),
+        Dialog::Updating => updating::draw(painter, at),
     }
 }
 

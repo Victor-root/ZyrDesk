@@ -31,7 +31,7 @@ Légende des tableaux : **Oui** marche dès le premier jour ; **Grisé** est des
 | Paramètres | Oui | Les réglages d'aujourd'hui, remis au style de l'accueil |
 | À propos | Oui | Juste sous Paramètres (§8) |
 | En bas : la personne (initiales, nom, adresse du compte) | Oui | Sans compte : le nom de la session Windows, sans adresse. Avec un compte, un point sur les initiales dit si le serveur répond : vert, il répond, et le nom du serveur est dessous ; orange, « Hors ligne » à sa place, et la bulle dit pourquoi ([D322](DECISIONS.md), [D323](DECISIONS.md)) |
-| En bas : « Tout est à jour » | Grisé | Attend les mises à jour automatiques |
+| En bas : « Tout est à jour » | Oui | Où en est cet ordinateur avec les versions publiées ; un clic ouvre ce que change la nouvelle et « Mettre à jour » ([D355](DECISIONS.md)) |
 
 ## 3. Barre du haut
 

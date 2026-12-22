@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use zyr_control::{Account, Contact, Device, Lent, Past, Peer};
+use zyr_control::{Account, Contact, Device, Lent, Past, Peer, Updating};
 use zyr_draw::Picture;
 use zyr_system::{Connectivity, Machine};
 
@@ -60,6 +60,9 @@ pub struct Seen {
     pub account: Option<AccountState>,
     /// The shortcuts, as they are engraved on the keyboard plugged in.
     pub shortcuts: Vec<(Doing, Option<String>)>,
+    /// This computer's version and the way to the next, once the service
+    /// has said.
+    pub update: Option<Updating>,
     /// This window's build, and the folder of the journals.
     pub version: String,
     pub folder: String,
@@ -428,6 +431,11 @@ async fn read_the_wallpaper(kept: Option<ReadFrom>) -> Option<Wallpaper> {
     .await
     .ok()
     .flatten()
+}
+
+/// Notes how this computer stands with the published versions.
+pub fn update_stands(standing: Updating) {
+    change(|seen| seen.update = Some(standing));
 }
 
 /// Has the shortcuts read again, after one was changed.

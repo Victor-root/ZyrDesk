@@ -18,6 +18,7 @@ members = [
     "crates/zyr-lan",
     "crates/zyr-broker",
     "crates/zyr-account",
+    "crates/zyr-update",
     "crates/zyr-screen",
     "crates/zyr-sound",
     "crates/zyr-system",
@@ -39,6 +40,7 @@ repository = "https://github.com/Victor-root/ZyrDesk"
 [workspace.dependencies]
 zyr-proto = { path = "crates/zyr-proto" }
 zyr-i18n = { path = "crates/zyr-i18n" }
+zyr-update = { path = "crates/zyr-update" }
 zyr-media = { path = "crates/zyr-media" }
 zyr-codec = { path = "crates/zyr-codec" }
 zyr-host = { path = "crates/zyr-host" }

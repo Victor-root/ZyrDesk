@@ -108,6 +108,22 @@ pub fn ffmpeg_dir() -> PathBuf {
     project_root().join("vendor").join("ffmpeg")
 }
 
+/// Where the service brings a newer version down before installing it.
+///
+/// Beside the programs and not under the data: anybody signed in at this
+/// computer may write in the data of an installed copy, and what is here
+/// is run by the system's own account.
+pub fn updates_dir() -> PathBuf {
+    project_root().join("update")
+}
+
+/// The window's program, beside whichever of ours asks.
+pub fn window_program() -> PathBuf {
+    std::env::current_exe()
+        .unwrap_or_default()
+        .with_file_name(executable_name("ZyrDesk"))
+}
+
 /// Logs of every component.
 pub fn logs_dir() -> PathBuf {
     data_dir().join("logs")
@@ -397,6 +413,11 @@ mod tests {
         assert!(ffmpeg.ends_with(Path::new("vendor").join("ffmpeg")));
         assert_eq!(ffmpeg.parent(), virtual_screen_driver_dir().parent());
         assert!(!ffmpeg.starts_with(data_dir()), "{}", ffmpeg.display());
+    }
+
+    #[test]
+    fn what_is_run_to_update_is_not_where_anybody_may_write() {
+        assert!(!updates_dir().starts_with(data_dir()));
     }
 
     #[test]

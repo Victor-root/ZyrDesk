@@ -39,6 +39,7 @@ mod screen;
 mod speakers;
 mod supervisor;
 mod transfer;
+mod updates;
 mod visitor;
 mod vitals;
 mod waking;

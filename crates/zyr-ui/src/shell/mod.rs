@@ -18,6 +18,7 @@ pub mod settings;
 pub mod shortcuts;
 pub mod theme;
 pub mod tray;
+pub mod updates;
 // What every window of this program says to Windows the same way.
 #[cfg(windows)]
 pub mod win32;

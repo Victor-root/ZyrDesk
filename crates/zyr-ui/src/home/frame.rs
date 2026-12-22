@@ -8,6 +8,7 @@
 
 use std::time::{Duration, Instant};
 
+use zyr_control::Stage;
 use zyr_draw::design;
 use zyr_draw::icons::{self, Icon};
 use zyr_draw::{Align, Rect};
@@ -535,14 +536,18 @@ fn sidebar(painter: &mut Painter, at: Rect) {
 
     // At the bottom, from the floor up, on a pane of its own: the person,
     // whether everything is up to date, and the build.
-    let line = painter.line(caption);
     let words = (at.left + edge, at.bottom - edge, size(at).0 - edge * 2.0);
     let build = painter.measured(|painter| version(painter, words));
     let floor = at.bottom - edge - build - painter.px(design::SPACE_3);
-    let status = Rect::at(at.left + edge, floor - line, size(at).0 - edge * 2.0, line);
+    let status = Rect::at(
+        pages.left + pad,
+        floor - painter.px(32.0),
+        size(pages).0 - pad * 2.0,
+        painter.px(32.0),
+    );
     let person = Rect::at(
         pages.left + pad,
-        status.top - painter.px(design::SPACE_4 + 52.0),
+        status.top - painter.px(design::SPACE_2 + 52.0),
         size(pages).0 - pad * 2.0,
         painter.px(52.0),
     );
@@ -553,25 +558,70 @@ fn sidebar(painter: &mut Painter, at: Rect) {
     };
     painter.glass(foot, radius, at);
     version(painter, words);
-    let up_to_date = say!("nav.up_to_date");
-    let dot = painter.px(8.0);
-    painter.dot(
-        (status.left + dot / 2.0, middle(status).1),
-        dot,
-        colours.text_faint,
-        false,
-    );
+    update_row(painter, status, words.0);
+    person_row(painter, person);
+}
+
+/// Where this computer stands with the published versions, in a word and
+/// a dot whose words start at `edge`; a newer one is the only thing there
+/// that calls for the hand. A click opens the rest of it.
+fn update_row(painter: &mut Painter, at: Rect, edge: f32) {
+    let colours = painter.colours;
+    let target = Target::Update;
+    let update = painter.seen.update.as_ref();
+    let stage = update.map_or(Stage::Looking, |update| update.stage);
+    let (said, ink) = match stage {
+        Stage::ByHand => (say!("nav.by_hand"), colours.text_faint),
+        Stage::Looking => (say!("nav.looking"), colours.text_faint),
+        Stage::UpToDate => (say!("nav.up_to_date"), colours.online),
+        Stage::Available => (say!("update.available"), colours.accent),
+        Stage::Waiting => (say!("nav.update_waiting"), colours.warning),
+        Stage::Fetching => {
+            let (here, whole) = update.map_or((0, 1), |update| (update.here, update.bytes));
+            let percent = here * 100 / whole.max(1);
+            (say!("nav.fetching", percent = percent), colours.accent)
+        }
+        Stage::Installing => (say!("nav.installing"), colours.accent),
+        Stage::Failed => (say!("nav.update_failed"), colours.warning),
+    };
+    let calls = stage == Stage::Available;
+    let hover = painter.hover_of(&target);
+    let radius = painter.px(10.0);
+    if calls {
+        painter.fill(at, radius, colours.accent_tint);
+    }
+    if hover > 0.0 {
+        painter.fill(at, radius, colours.surface_3.faded(hover * 0.8));
+    }
+    let (_, centre) = middle(at);
+    let room = painter.px(16.0);
+    if calls {
+        painter.icon(
+            &icons::DOWNLOAD,
+            Rect::at(edge, centre - room / 2.0, room, room),
+            ink,
+        );
+    } else {
+        let dot = painter.px(8.0);
+        painter.dot((edge + dot / 2.0, centre), dot, ink, false);
+    }
+    let words_left =
+        edge + if calls { room } else { painter.px(8.0) } + painter.px(design::SPACE_2);
+    let caption = painter.caption().ellipsized();
     painter.text(
-        &up_to_date,
-        caption,
-        colours.text_faint,
+        &said,
+        if calls { caption.in_bold() } else { caption },
+        if calls { ink } else { colours.text_soft },
         Rect {
-            left: status.left + dot + painter.px(design::SPACE_2),
-            ..status
+            left: words_left,
+            right: at.right - painter.px(design::SPACE_2),
+            ..at
         },
     );
-    painter.tells(status, say!("soon.tip"));
-    person_row(painter, person);
+    if painter.focused(&target) {
+        painter.focus_ring(at, radius);
+    }
+    painter.answers_with_tip(target, at, say!("nav.update_tip"));
 }
 
 /// The build this window runs, its number over what it was built from,

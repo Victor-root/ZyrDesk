@@ -29,7 +29,7 @@ use zyr_proto::session::{Preferred, WantedScreen};
 /// than misunderstand each other quietly. A field that goes counts as
 /// much as one that arrives, since the two halves would then no longer
 /// be saying the same things to each other.
-pub const PROTOCOL: u32 = 40;
+pub const PROTOCOL: u32 = 41;
 
 /// Identifies one way out, for as long as it stays open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -263,6 +263,13 @@ pub enum Request {
     /// difference between Windows starting it on its own and it waiting
     /// to be asked.
     SetAtBoot { on: bool },
+    /// Whether a newer version is published, and how far this computer is
+    /// on its way to it.
+    Update,
+    /// Looks for one now, without waiting for the next time.
+    LookForUpdate,
+    /// Installs the one found, once no session is open.
+    InstallUpdate,
     /// Asks the service to stop.
     ///
     /// What « quit » means, from an interface: closing the window has to
@@ -502,6 +509,9 @@ impl Request {
                 share: fields.text("share")?.to_string(),
             }),
             "knocks" => Ok(Request::Knocks),
+            "update" => Ok(Request::Update),
+            "look-for-update" => Ok(Request::LookForUpdate),
+            "install-update" => Ok(Request::InstallUpdate),
             "accord" => Ok(Request::Accord {
                 knock: fields.parsed("knock")?,
                 yes: fields.flag("yes", false),
@@ -636,6 +646,9 @@ impl fmt::Display for Request {
             ),
             Request::TakeBack { share } => write!(f, "take-back share={share}"),
             Request::Knocks => f.write_str("knocks"),
+            Request::Update => f.write_str("update"),
+            Request::LookForUpdate => f.write_str("look-for-update"),
+            Request::InstallUpdate => f.write_str("install-update"),
             Request::Accord { knock, yes } => {
                 write!(f, "accord knock={knock} yes={}", said(*yes))
             }
@@ -940,6 +953,78 @@ pub struct Knock {
     pub left: Duration,
 }
 
+/// How far this computer is on its way to a newer version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Stage {
+    /// This build was made by hand: no published one is newer or older.
+    #[default]
+    ByHand,
+    /// Whether there is one is being asked.
+    Looking,
+    /// None that was heard of.
+    UpToDate,
+    /// One is published, and waits for somebody to want it.
+    Available,
+    /// It is wanted, and waits for the last session to end.
+    Waiting,
+    /// It is being brought down.
+    Fetching,
+    /// It is being installed, which stops the service and the window and
+    /// starts them again.
+    Installing,
+    /// Something went wrong, on the way or while looking.
+    Failed,
+}
+
+impl Stage {
+    const ALL: [(Stage, &str); 8] = [
+        (Stage::ByHand, "by-hand"),
+        (Stage::Looking, "looking"),
+        (Stage::UpToDate, "up-to-date"),
+        (Stage::Available, "available"),
+        (Stage::Waiting, "waiting"),
+        (Stage::Fetching, "fetching"),
+        (Stage::Installing, "installing"),
+        (Stage::Failed, "failed"),
+    ];
+
+    fn spelled(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(stage, _)| *stage == self)
+            .map_or("", |(_, spelled)| spelled)
+    }
+
+    fn read(said: &str) -> Self {
+        Self::ALL
+            .iter()
+            .find(|(_, spelled)| *spelled == said)
+            .map_or_else(Self::default, |(stage, _)| *stage)
+    }
+}
+
+/// This computer's version, and the way to the next.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Updating {
+    pub stage: Stage,
+    /// The version this computer runs.
+    pub ours: String,
+    /// The newer one, once found, and what changed since ours, the latest
+    /// first.
+    pub version: String,
+    pub changes: Vec<String>,
+    /// What its installer weighs, and how much of it is here.
+    pub bytes: u64,
+    pub here: u64,
+    /// When GitHub last answered, in seconds since 1970; nought for never.
+    pub looked: u64,
+    /// Whether this service was started by the installer that brought this
+    /// very version.
+    pub just_done: bool,
+    /// What went wrong, for `Failed`.
+    pub trouble: Option<Fact>,
+}
+
 /// A computer connected to this one right now, as the service holds it.
 ///
 /// The reverse of [`Session`]: that one is a way this computer opened
@@ -1073,6 +1158,8 @@ pub enum Answer {
     Lent(Lent),
     /// One contact waiting at the door. The list ends on `Done`.
     Knock(Knock),
+    /// This computer's version and the way to the next.
+    Update(Updating),
 }
 
 impl Answer {
@@ -1214,6 +1301,20 @@ impl Answer {
                 who: unpacked(fields.text("who")?),
                 rights: fields.rights(),
                 left: Duration::from_secs(fields.parsed("left")?),
+            })),
+            "update" => Ok(Answer::Update(Updating {
+                stage: Stage::read(fields.text("stage").unwrap_or_default()),
+                ours: fields.said("ours"),
+                version: fields.said("version"),
+                changes: fields.said("changes").lines().map(str::to_string).collect(),
+                bytes: fields.parsed("bytes").unwrap_or(0),
+                here: fields.parsed("here").unwrap_or(0),
+                looked: fields.parsed("looked").unwrap_or(0),
+                just_done: fields.flag("just-done", false),
+                trouble: fields
+                    .text("trouble")
+                    .ok()
+                    .and_then(|trouble| unpacked(trouble).parse().ok()),
             })),
             "lent" => Ok(Answer::Lent(Lent {
                 share: fields.text("share")?.to_string(),
@@ -1374,6 +1475,25 @@ impl fmt::Display for Answer {
                 packed(&lent.with),
                 Spelled(&lent.rights)
             ),
+            Answer::Update(update) => {
+                write!(
+                    f,
+                    "update stage={} ours={} version={} changes={} bytes={} here={} looked={} \
+                     just-done={}",
+                    update.stage.spelled(),
+                    packed(&update.ours),
+                    packed(&update.version),
+                    packed(&update.changes.join("\n")),
+                    update.bytes,
+                    update.here,
+                    update.looked,
+                    said(update.just_done),
+                )?;
+                match &update.trouble {
+                    Some(trouble) => write!(f, " trouble={}", packed(&trouble.to_string())),
+                    None => Ok(()),
+                }
+            }
             Answer::Knock(knock) => write!(
                 f,
                 "knock id={} who={} {} left={}",
@@ -1737,6 +1857,9 @@ mod tests {
                 share: "p1".to_string(),
             },
             Request::Knocks,
+            Request::Update,
+            Request::LookForUpdate,
+            Request::InstallUpdate,
             Request::Accord {
                 knock: 3,
                 yes: true,
@@ -2013,6 +2136,18 @@ mod tests {
                 who: "Ami de Victor".to_string(),
                 rights: Rights::WATCHING,
                 left: Duration::from_secs(27),
+            }),
+            Answer::Update(Updating::default()),
+            Answer::Update(Updating {
+                stage: Stage::Failed,
+                ours: "0.1.7".to_string(),
+                version: "0.1.9".to_string(),
+                changes: vec!["The sound is in step".to_string(), "Faster".to_string()],
+                bytes: 15_000_000,
+                here: 7,
+                looked: 1_766_000_000,
+                just_done: true,
+                trouble: Some(Fact::new("update.refused").with("status", 503)),
             }),
         ]
     }

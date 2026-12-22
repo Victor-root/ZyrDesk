@@ -81,6 +81,8 @@ pub enum Dialog {
     Licence(usize),
     /// Asking someone to become a contact.
     Inviting,
+    /// This computer's version and the way to the next.
+    Updating,
     /// A contact waiting at the door for someone here to say yes: what
     /// the answer names it by, whose computer it is, and what it will be
     /// able to do once in.
@@ -173,6 +175,9 @@ pub enum Target {
     Fold,
     /// The person at the bottom of the bar, which leads to the account.
     Person,
+    /// Where this computer stands with the published versions, at the
+    /// bottom of the same bar.
+    Update,
     Switch(Toggle),
     /// What repairs what keeps this computer from working.
     Remedy,

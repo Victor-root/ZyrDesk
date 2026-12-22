@@ -36,6 +36,7 @@ use crate::gateway::Gateway;
 use crate::history::History;
 use crate::machine::{Hosting, Machine};
 use crate::preferences::Remembered;
+use crate::updates::Updates;
 use crate::ways::Ways;
 
 /// What this module's lines are filed under.
@@ -386,6 +387,11 @@ fn keep_the_door(order: &StopOrder, log: &Log, wiring: Wiring) -> End {
         ),
         Err(e) => log.write(&format!("no identity to hold an account link with: {e}")),
     }
+    // Before the desk answers anybody: the first thing a window opened by
+    // an update asks is whether it went through.
+    let updates = Updates::new();
+    updates.pick_up_after_the_last(log);
+    runtime.spawn(updates.clone().keep_up(log.clone()));
     // Not being able to answer the interface leaves this computer
     // reachable all the same, so it is worth saying loudly and carrying
     // on rather than giving up on remote access entirely.
@@ -393,6 +399,7 @@ fn keep_the_door(order: &StopOrder, log: &Log, wiring: Wiring) -> End {
         runtime.handle(),
         machine.clone(),
         order.clone(),
+        updates,
         wiring,
         log,
     ) {
@@ -564,6 +571,7 @@ fn desk(
     runtime: &tokio::runtime::Handle,
     machine: Machine,
     order: StopOrder,
+    updates: Updates,
     wiring: Wiring,
     log: &Log,
 ) -> Result<Desk, String> {
@@ -576,6 +584,7 @@ fn desk(
             fingerprint: identity.fingerprint(),
             machine,
             order,
+            updates,
             wiring,
             log: log.about(crate::control::TAG),
         },
