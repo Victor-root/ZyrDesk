@@ -1415,11 +1415,12 @@ fn delays(
 ///
 /// First because it is the one somebody named, or the one the product
 /// wrote down, and a race whose entrants all answer should be won by the
-/// expected one. The others come from what that computer answered on: a
+/// expected one. A name can lead to several addresses, and nothing says
+/// which of them answers: all of them are tried. The others come from what that computer answered on: a
 /// machine with two cards answers on both, and only trying tells which
 /// one is the cable and which is a detour. Only the port is ours to add.
 pub fn where_to_knock(host: &str, also: &[IpAddr]) -> Result<Vec<SocketAddr>, Fact> {
-    let mut ways = vec![resolve(host)?];
+    let mut ways = resolve(host)?;
     for address in also {
         let candidate = SocketAddr::new(*address, TUNNEL_PORT);
         if !ways.contains(&candidate) {
@@ -1429,18 +1430,26 @@ pub fn where_to_knock(host: &str, also: &[IpAddr]) -> Result<Vec<SocketAddr>, Fa
     Ok(ways)
 }
 
-fn resolve(host: &str) -> Result<SocketAddr, Fact> {
+fn resolve(host: &str) -> Result<Vec<SocketAddr>, Fact> {
     use std::net::ToSocketAddrs;
     let unknown = |detail: &dyn fmt::Display| {
         Fact::new("reach.unknown_address")
             .with("host", host)
             .with("detail", detail)
     };
-    format!("{host}:{TUNNEL_PORT}")
+    let mut ways = Vec::new();
+    for address in format!("{host}:{TUNNEL_PORT}")
         .to_socket_addrs()
         .map_err(|e| unknown(&e))?
-        .next()
-        .ok_or_else(|| unknown(&"the name leads to no address"))
+    {
+        if !ways.contains(&address) {
+            ways.push(address);
+        }
+    }
+    if ways.is_empty() {
+        return Err(unknown(&"the name leads to no address"));
+    }
+    Ok(ways)
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@
 
 use std::fmt;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use argon2::{Argon2, PasswordHasher, PasswordVerifier};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -286,6 +286,15 @@ fn hash_password(password: &str) -> Result<String, Fault> {
         .map_err(|e| Fault::Broken(format!("password hashing: {e}")))
 }
 
+/// The hash of a password nobody has, for a name nobody has: checking
+/// against it takes as long as checking against somebody's.
+fn nobodys_password() -> &'static str {
+    static HASH: OnceLock<String> = OnceLock::new();
+    HASH.get_or_init(|| {
+        hash_password(&zyr_proto::random::alphanumeric_string(32)).unwrap_or_default()
+    })
+}
+
 fn password_matches(password: &str, hash: &str) -> bool {
     Argon2::default()
         .verify_password(password.as_bytes(), hash)
@@ -494,7 +503,7 @@ impl Store {
             let Some((account, hash)) = found else {
                 // Hashing anyway keeps the time the same whether the
                 // name exists or not.
-                let _ = password_matches(password, "");
+                let _ = password_matches(password, nobodys_password());
                 return Err(Code::InvalidCredentials.into());
             };
             if !password_matches(password, &hash) {

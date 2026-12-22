@@ -1068,19 +1068,32 @@ impl Account {
                     .lock()
                     .expect("expected candidates")
                     .insert(start.session.clone(), naming);
-                match inner
+                let asked = inner
                     .asked
                     .lock()
                     .expect("sessions asked for")
-                    .remove(&start.peer.device)
-                {
-                    Some(waiting) => {
-                        let _ = waiting.send(Ok((start, named)));
-                    }
-                    None => inner.log.write(&format!(
-                        "session {} towards {} started without anybody here having asked",
+                    .remove(&start.peer.device);
+                let unheard = match asked {
+                    Some(waiting) => waiting.send(Ok((start, named))).err(),
+                    None => Some(Ok((start, named))),
+                };
+                // Whoever asked has given up since. Said to the server,
+                // or the far computer would keep its door open for a
+                // session nobody is coming to.
+                if let Some(Ok((start, _))) = unheard {
+                    inner
+                        .expecting
+                        .lock()
+                        .expect("expected candidates")
+                        .remove(&start.session);
+                    held.live.say(FromDevice::SessionEnd {
+                        session: start.session.clone(),
+                    });
+                    inner.log.write(&format!(
+                        "session {} towards {} came too late, nobody here waits for it any \
+                         more: the server is told it is over",
                         start.session, start.peer.name
-                    )),
+                    ));
                 }
             }
             Ok(ticket) => inner.log.write(&format!(
@@ -1219,13 +1232,17 @@ fn seen_from_outside(seen: SocketAddr, port: u16) -> Vec<SocketAddr> {
 
 /// The server's mirror: the host the devices type, and the UDP port the
 /// server announced. Nothing when it announced none.
+///
+/// By IPv4 when the name leads there both ways: that is where a box
+/// stands between this computer and the Internet, and what only a mirror
+/// can see through. An IPv6 address reads the same from both sides.
 async fn mirror_of(server: &str, udp_port: Option<u16>) -> Option<SocketAddr> {
     let port = udp_port?;
     let (host, _) = zyr_account::address::host_and_port(server).ok()?;
     tokio::net::lookup_host(format!("{host}:{port}"))
         .await
         .ok()?
-        .next()
+        .min_by_key(SocketAddr::is_ipv6)
 }
 
 #[cfg(test)]

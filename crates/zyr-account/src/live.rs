@@ -14,6 +14,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::http::Request;
 use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
@@ -333,7 +334,8 @@ async fn serve_once(
         }
         Err(Failure::Broken(why)) => return Ended::ForNow(why),
     };
-    let nonce = match next(&mut channel, PATIENCE).await {
+    let mut heard_at = Instant::now();
+    let nonce = match next(&mut channel, &mut heard_at, PATIENCE).await {
         Ok(Some(FromServer::Challenge { nonce })) => nonce,
         Ok(Some(other)) => {
             return Ended::ForNow(broken(format!("the server opened with {other:?}")));
@@ -358,7 +360,7 @@ async fn serve_once(
     {
         return Ended::ForNow(broken(why));
     }
-    match next(&mut channel, PATIENCE).await {
+    match next(&mut channel, &mut heard_at, PATIENCE).await {
         Ok(Some(welcome @ FromServer::Welcome { .. })) => {
             if let FromServer::Welcome {
                 token: Some(token), ..
@@ -421,7 +423,7 @@ async fn serve_once(
                     return Ended::ForNow(broken("the heartbeat did not leave"));
                 }
             }
-            heard = next(&mut channel, SILENCE) => match heard {
+            heard = next(&mut channel, &mut heard_at, SILENCE) => match heard {
                 Ok(Some(told)) => {
                     snapshot.lock().expect("account snapshot").apply(&told);
                     match told {
@@ -512,13 +514,23 @@ async fn connect(link: &Link) -> Result<Channel, Failure> {
     }
 }
 
-/// The next thing the server says, within that long; pings and pongs
-/// count as saying something, so that a quiet server is not a gone one.
-async fn next(channel: &mut Channel, within: Duration) -> Result<Option<FromServer>, String> {
+/// The next thing the server says, no longer than that after it was last
+/// heard; pings and pongs count as saying something, so that a quiet
+/// server is not a gone one.
+///
+/// When it was last heard is kept by the caller: this wait is let go of
+/// each time this end has something to say, its own heartbeat included,
+/// and counted from its start it would never come to its end.
+async fn next(
+    channel: &mut Channel,
+    heard_at: &mut Instant,
+    within: Duration,
+) -> Result<Option<FromServer>, String> {
     loop {
-        let frame = tokio::time::timeout(within, channel.next())
+        let frame = tokio::time::timeout_at(*heard_at + within, channel.next())
             .await
             .map_err(|_| "the server has gone silent".to_string())?;
+        *heard_at = Instant::now();
         match frame {
             None | Some(Ok(Message::Close(_))) => return Ok(None),
             Some(Err(e)) => return Err(e.to_string()),
@@ -573,6 +585,36 @@ mod tests {
             expires: None,
             created: 1,
         }
+    }
+
+    #[tokio::test]
+    async fn a_server_gone_silent_is_noticed_however_much_this_end_says() {
+        let within = Duration::from_millis(400);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let near = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        // The far end is there and never says a word.
+        let (_far, _) = listener.accept().await.unwrap();
+        let mut channel = WebSocketStream::from_raw_socket(
+            MaybeTlsStream::Plain(near),
+            tokio_tungstenite::tungstenite::protocol::Role::Client,
+            None,
+        )
+        .await;
+        let start = Instant::now();
+        let mut heard_at = start;
+        let mut heartbeat = tokio::time::interval(within / 4);
+        let ended = loop {
+            assert!(start.elapsed() < within * 10, "never noticed");
+            tokio::select! {
+                _ = heartbeat.tick() => {
+                    channel.send(Message::Ping(Vec::new().into())).await.unwrap();
+                }
+                heard = next(&mut channel, &mut heard_at, within) => break heard,
+            }
+        };
+        assert_eq!(ended, Err("the server has gone silent".to_string()));
     }
 
     #[test]

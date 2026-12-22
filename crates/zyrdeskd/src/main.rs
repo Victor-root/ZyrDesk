@@ -98,10 +98,7 @@ fn main() -> ExitCode {
                 zyr_service::do_this_to_the_desk(asked);
                 ExitCode::SUCCESS
             }
-            StartedFor::FollowingThePointer => {
-                zyr_service::follow_the_pointer_here();
-                ExitCode::SUCCESS
-            }
+            StartedFor::FollowingThePointer => zyr_service::follow_the_pointer_here(),
             StartedFor::CarryingTheClipboard => {
                 zyr_service::carry_the_clipboard_here();
                 ExitCode::SUCCESS

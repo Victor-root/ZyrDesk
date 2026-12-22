@@ -5,8 +5,8 @@
 //! it starts this very program there, with a reserved argument naming
 //! why: to be the engine of one session, to run one short errand whose
 //! exit code is its answer (the speakers, the lock screen, the desk), or
-//! to be a helper that reads for a while and ends by itself (the pointer,
-//! the clipboard). Both ends of each argument live here, in
+//! to be a helper that reads for as long as the service keeps it (the
+//! pointer, the clipboard). Both ends of each argument live here, in
 //! [`StartedFor`]: the arguments the service starts this program with,
 //! and what this program reads it was started for, so that the two cannot
 //! drift apart. How a program is started in that session at all is
@@ -108,9 +108,8 @@ const DESK_GROWN_ARGUMENT: &str = "--take-the-grown-screen";
 /// is exactly what it answered a session that asked for the shape of it.
 ///
 /// This one differs from the errands above in one way: it does not do a
-/// thing and come back, it reads for a while. It ends by itself after a
-/// short life so that nothing has to end it, and the service starts
-/// another for as long as somebody is asking.
+/// thing and come back, it reads for as long as the service holds on to
+/// it, which is for as long as somebody is asking.
 const POINTER_ARGUMENT: &str = "--follow-the-pointer";
 
 /// And the same for this computer's clipboard; see
@@ -121,9 +120,9 @@ const POINTER_ARGUMENT: &str = "--follow-the-pointer";
 /// computer's clipboard is a clipboard nobody has ever copied anything
 /// to, and anything written to it is written where nobody will paste.
 ///
-/// Like the pointer above, it reads for a while rather than doing one
-/// thing, and ends by itself. Unlike it, it writes too: what was copied
-/// on the far computer is put on this one from here.
+/// Like the pointer above, it reads for as long as it is held rather than
+/// doing one thing. Unlike it, it writes too: what was copied on the far
+/// computer is put on this one from here.
 const CLIPBOARD_ARGUMENT: &str = "--carry-the-clipboard";
 
 /// What the first of those carries when a session wants the desk noted
@@ -144,9 +143,9 @@ pub enum StartedFor {
     Locking,
     /// Doing that to this computer's desk.
     Desk(Desk),
-    /// Reading the shape of this computer's pointer, for a while.
+    /// Reading the shape of this computer's pointer, for as long as held.
     FollowingThePointer,
-    /// Reading and writing this computer's clipboard, for a while.
+    /// Reading and writing this computer's clipboard, for as long as held.
     CarryingTheClipboard,
 }
 
@@ -397,7 +396,7 @@ pub fn take_the_grown_screen(wanted: WantedScreen) -> io::Result<Errand> {
 
 /// Starts a helper in the session that owns the screen, to read the
 /// shape of this computer's pointer.
-pub fn start_reading_the_pointer() -> io::Result<()> {
+pub fn start_reading_the_pointer() -> io::Result<SessionProcess> {
     zyr_system::start_a_helper(
         &StartedFor::FollowingThePointer.arguments(),
         Whose::TheService,
@@ -418,7 +417,7 @@ pub fn start_reading_the_pointer() -> io::Result<()> {
 /// other. Under the service's account the object came back hollow going
 /// one way, and what this computer offered was invisible going the other,
 /// which is precisely the two halves that never worked.
-pub fn start_carrying_the_clipboard() -> io::Result<()> {
+pub fn start_carrying_the_clipboard() -> io::Result<SessionProcess> {
     zyr_system::start_a_helper(
         &StartedFor::CarryingTheClipboard.arguments(),
         Whose::ThePerson,

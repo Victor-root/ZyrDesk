@@ -26,12 +26,10 @@
 //! between these two programs is a file: it can be read with the eyes,
 //! and it survives whoever wrote it.
 //!
-//! It only runs while somebody is asking. Its life is short and it is
-//! started again for as long as the questions keep coming, so a service
-//! that stops asking, or that stops altogether, leaves nothing behind for
-//! more than a few seconds. A machine nobody is watching reads nothing.
+//! It only runs while somebody is asking, see `crate::keeper`. A machine
+//! nobody is watching reads nothing.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use zyr_proto::log::Log;
 use zyr_proto::session::Pointer;
@@ -49,27 +47,23 @@ const TAG: &str = "pointer";
 /// waits to be told.
 const READ_EVERY: Duration = Duration::from_millis(30);
 
-/// How long a helper lives before it goes home of its own accord.
-///
-/// It is what stops one outliving the service that started it: nobody
-/// terminates it, it simply ends. Short enough that a service which
-/// crashes leaves nothing running for long, long enough that starting
-/// them again is a few times a minute and not a few times a second.
-const HELPER_LIVES: Duration = Duration::from_secs(10);
+/// How often the service looks at whether that helper is still there.
+const LOOK_EVERY: Duration = Duration::from_millis(100);
 
-/// How late is too late to count on the one that is running.
-///
-/// Another is started before the last has ended, so the reading never
-/// stops between two of them.
-const START_ANOTHER_AFTER: Duration = Duration::from_secs(7);
+/// How long after a helper was refused, or went, another is started.
+const TRY_AGAIN_AFTER: Duration = Duration::from_secs(2);
+
+/// How long one helper reads before another takes its place.
+const RENEW_AFTER: Duration = Duration::from_secs(10 * 60);
 
 /// How long the service goes on keeping a helper after the last question.
 const AFTER_THE_LAST_QUESTION: Duration = Duration::from_secs(2);
 
 /// The keeping of the helpers that read it.
 static KEEPER: Keeper = Keeper::new(Timing {
-    look_every: READ_EVERY,
-    start_another_after: START_ANOTHER_AFTER,
+    look_every: LOOK_EVERY,
+    try_again_after: TRY_AGAIN_AFTER,
+    renew_after: RENEW_AFTER,
     after_the_last_question: AFTER_THE_LAST_QUESTION,
 });
 
@@ -101,9 +95,11 @@ fn written_shape() -> Pointer {
 fn keep_a_helper(log: Log) {
     std::thread::spawn(move || {
         log.write("a session is asking what shape this computer's pointer has");
+        // The helper ends here, before the word it writes goes: it could
+        // write it again.
         KEEPER.keep(
             crate::errands::start_reading_the_pointer,
-            || true,
+            |_| true,
             || false,
             "read the pointer",
             &log,
@@ -121,15 +117,14 @@ fn keep_a_helper(log: Log) {
 }
 
 /// Reads the pointer of the desktop this program is standing on, and
-/// writes it down, until its time is up.
+/// writes it down, until the service lets go of it.
 ///
 /// This is the helper, and it only ever runs in the session that owns the
 /// screen: started anywhere else it reads a desktop with no pointer on
-/// it. It ends by itself so that nothing has to end it.
-pub fn follow_the_pointer_here() {
-    let until = Instant::now() + HELPER_LIVES;
+/// it.
+pub fn follow_the_pointer_here() -> ! {
     let mut written = None;
-    while Instant::now() < until {
+    loop {
         let shape = zyr_system::pointer_shape();
         if written != Some(shape) {
             // Replaced whole and never written in place: the service
@@ -147,17 +142,6 @@ pub fn follow_the_pointer_here() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_helper_is_restarted_before_the_previous_one_dies() {
-        // Without this overlap, the reading would stop between two
-        // helpers and the pointer would freeze on its last shape while
-        // another one starts.
-        assert!(
-            START_ANOTHER_AFTER < HELPER_LIVES,
-            "a helper must be started again before the previous one ends"
-        );
-    }
 
     #[test]
     fn a_missing_word_is_the_ordinary_arrow() {

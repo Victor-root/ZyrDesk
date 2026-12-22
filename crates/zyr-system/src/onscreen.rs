@@ -16,7 +16,7 @@
 //! it along with its parent, so that a service stopping abruptly leaves
 //! no orphan engine behind, invisible and impossible to take back in
 //! hand. An errand does one thing and answers with its exit code. A
-//! helper is left to read for a while and ends by itself.
+//! helper reads for as long as it is held, in a job of the same kind.
 
 use std::ffi::{OsStr, OsString, c_void};
 use std::io;
@@ -201,12 +201,14 @@ impl Drop for Environment {
 /// Process started in the session, and the job object holding it.
 ///
 /// Dropping it closes the job object, which kills the process: that is
-/// the guarantee no engine outlives the service that started it.
+/// the guarantee no engine and no helper outlives the service that
+/// started it.
 #[derive(Debug)]
 pub struct SessionProcess {
     _job: Handle,
     process: Handle,
     identifier: u32,
+    session: u32,
 }
 
 // Safe: a Windows handle belongs to the process, not to the thread that
@@ -226,6 +228,13 @@ impl SessionProcess {
         // a wait of no time at all only looks. A wait that fails says
         // nothing about the process, which is then taken as still there.
         unsafe { WaitForSingleObject(self.process.0, 0) == WAIT_OBJECT_0 }
+    }
+
+    /// Whether it is still there, in the session that owns the screen now:
+    /// a sign-in or a change of user moves the screen to another one, and
+    /// leaves this process reading a desk nobody looks at.
+    pub fn is_where_the_screen_is(&self) -> bool {
+        !self.gone() && session_on_screen() == Some(self.session)
     }
 
     /// Waits at most that long for it to go by itself, and says with
@@ -370,10 +379,6 @@ impl Drop for Birth<'_> {
 /// to the file its launch names.
 pub fn start_in_session(launch: &Launch, session: u32) -> io::Result<SessionProcess> {
     let token = service_token_for(session)?;
-    let environment = environment_of(&token)?;
-    let job = job_object()?;
-
-    let nothing = inheritable_file(OsStr::new(NOTHING), GENERIC_READ, OPEN_EXISTING)?;
     mark_where_this_run_begins(launch.console, launch.starting);
     // Append access and not plain write: every line the engine writes
     // then lands at the end of the file as it stands, wherever its own
@@ -388,17 +393,52 @@ pub fn start_in_session(launch: &Launch, session: u32) -> io::Result<SessionProc
     // said about a fault was therefore gone minutes later, which is
     // exactly when somebody comes looking for it.
     let log = inheritable_file(launch.console.as_os_str(), FILE_APPEND_DATA, OPEN_ALWAYS)?;
-    let inherited = [nothing.0, log.0];
+    let line = command_line(launch.exe, launch.arguments);
+    start_held(&token, session, line, launch.working_dir, &log)
+}
+
+/// Starts this program again in the session that owns the screen, to do
+/// nothing but what those arguments name, for as long as what comes back
+/// is held.
+///
+/// Never waited for, which is what sets a helper apart from an errand: an
+/// errand does one thing and hands back an answer, a helper reads for as
+/// long as it lives and says what it read by other means.
+pub fn start_a_helper(arguments: &[String], whose: Whose) -> io::Result<SessionProcess> {
+    let session =
+        session_on_screen().ok_or_else(|| io::Error::other("no session owns the screen"))?;
+    let token = match whose {
+        Whose::TheService => service_token_for(session)?,
+        Whose::ThePerson => the_person_at(session)?,
+    };
+    let line = command_line(&std::env::current_exe()?, arguments);
+    let nowhere = inheritable_file(OsStr::new(NOTHING), FILE_APPEND_DATA, OPEN_EXISTING)?;
+    start_held(&token, session, line, None, &nowhere)
+}
+
+/// Starts that command line under that token, on the desktop of its
+/// session, born in a job of its own and saying what it says into
+/// `output`.
+fn start_held(
+    token: &Handle,
+    session: u32,
+    mut line: Vec<u16>,
+    working_dir: Option<&Path>,
+    output: &Handle,
+) -> io::Result<SessionProcess> {
+    let environment = environment_of(token)?;
+    let job = job_object()?;
+    let nothing = inheritable_file(OsStr::new(NOTHING), GENERIC_READ, OPEN_EXISTING)?;
+    let inherited = [nothing.0, output.0];
     let mut birth = Birth::new(&inherited, &job.0)?;
 
-    let mut line = command_line(launch.exe, launch.arguments);
     let mut desktop: Vec<u16> = wide(DESKTOP);
-    let folder: Option<Vec<u16>> = launch.working_dir.map(|path| wide(path.as_os_str()));
+    let folder: Option<Vec<u16>> = working_dir.map(|path| wide(path.as_os_str()));
     let startup = startup_with(desktop.as_mut_ptr(), inherited, &mut birth);
     let mut started = PROCESS_INFORMATION::default();
 
     // A new console would open a black window on the user's screen; the
-    // engine's output already goes to our log file.
+    // output already goes to the file named.
     // Safe: every buffer, the list and what it names live until the call
     // returns, and both handles it hands back are taken in charge
     // straight away.
@@ -428,6 +468,7 @@ pub fn start_in_session(launch: &Launch, session: u32) -> io::Result<SessionProc
         _job: job,
         process: Handle(started.hProcess),
         identifier: started.dwProcessId,
+        session,
     })
 }
 
@@ -450,58 +491,6 @@ fn startup_with(
     startup.StartupInfo.hStdError = output;
     startup.lpAttributeList = birth.list();
     startup
-}
-
-/// Starts this program again in the session that owns the screen, to do
-/// nothing but what those arguments name.
-///
-/// Started and never waited for, which is what sets a helper apart from
-/// an errand: an errand does one thing and hands back an answer, a helper
-/// reads for as long as it lives and says what it read by other means.
-/// Nothing here holds on to one either; each ends by itself.
-pub fn start_a_helper(arguments: &[String], whose: Whose) -> io::Result<()> {
-    let session =
-        session_on_screen().ok_or_else(|| io::Error::other("no session owns the screen"))?;
-    let ourselves = std::env::current_exe()?;
-    let token = match whose {
-        Whose::TheService => service_token_for(session)?,
-        Whose::ThePerson => the_person_at(session)?,
-    };
-    let environment = environment_of(&token)?;
-
-    let mut line = command_line(&ourselves, arguments);
-    let mut desktop: Vec<u16> = wide(DESKTOP);
-
-    let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
-    startup.cb = size_of::<STARTUPINFOW>() as u32;
-    startup.lpDesktop = desktop.as_mut_ptr();
-
-    let mut started: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-    // Safe: every buffer lives until the call returns, and both handles
-    // it hands back are taken in charge straight away.
-    let obtained = unsafe {
-        CreateProcessAsUserW(
-            token.0,
-            std::ptr::null(),
-            line.as_mut_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            0,
-            CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS,
-            environment.0,
-            std::ptr::null(),
-            &startup,
-            &mut started,
-        )
-    };
-    if obtained == 0 {
-        return Err(refusal_of("CreateProcessAsUserW"));
-    }
-    // Both handles are let go of at once: this program is not waited for
-    // and not ended by anybody, so there is nothing to hold.
-    drop(Handle(started.hProcess));
-    drop(Handle(started.hThread));
-    Ok(())
 }
 
 /// Locks the screen, from inside the session that owns it.
@@ -961,7 +950,7 @@ mod tests {
         let startup = startup_with(std::ptr::null_mut(), inherited, &mut birth);
         let mut line = wide(format!("cmd.exe /d /c {command}"));
         let mut started = PROCESS_INFORMATION::default();
-        // Safe: as in `start_in_session`.
+        // Safe: as in `start_held`.
         let obtained = unsafe {
             windows_sys::Win32::System::Threading::CreateProcessW(
                 std::ptr::null(),
@@ -983,6 +972,7 @@ mod tests {
             _job: job,
             process: Handle(started.hProcess),
             identifier: started.dwProcessId,
+            session: 0,
         }
     }
 

@@ -67,6 +67,10 @@ impl SessionProcess {
         match self.0 {}
     }
 
+    pub fn is_where_the_screen_is(&self) -> bool {
+        match self.0 {}
+    }
+
     pub fn let_go(self, _within: Duration) -> io::Result<Option<u32>> {
         match self.0 {}
     }
@@ -84,7 +88,7 @@ pub fn errand_code(_arguments: &[String], _refused: &str) -> io::Result<(u32, Er
     Err(not_here())
 }
 
-pub fn start_a_helper(_arguments: &[String], _whose: Whose) -> io::Result<()> {
+pub fn start_a_helper(_arguments: &[String], _whose: Whose) -> io::Result<SessionProcess> {
     Err(not_here())
 }
 

@@ -5185,6 +5185,26 @@ Un VPN entre deux ordinateurs du même bureau répond presque aussi vite que le 
 
 **Ce qui se voit.** Dans la ligne de mesures du lecteur, « melted » compte les tranches fondues. Quelques-unes après un à-coup sont normales ; un flot continu dirait que la route tremble plus que la réserve ne le croit.
 
+## D347. Le compte remarque un serveur qui se tait, et ne laisse plus de porte ouverte pour personne (2026-12-22, pendant MZ)
+
+> Suite de la revue de [D338](#d338-une-image-sort-des-tubes-locaux-dun-seul-coup-2026-12-22-pendant-mz). Défauts trouvés en lisant, jamais rapportés.
+
+**Un serveur muet n'était jamais remarqué.** Le lien au serveur devait se rouvrir après une minute et demie de silence. Mais ce compte repartait de zéro à chaque battement que cet ordinateur envoyait lui-même, toutes les trente secondes : il n'arrivait jamais au bout. Un serveur disparu sans un mot (box redémarrée, coupure) laissait donc l'ordinateur se croire relié jusqu'à ce que Windows s'en aperçoive. Le compte part maintenant du dernier mot entendu.
+
+**Une réponse arrivée trop tard.** Quand le serveur répondait après que la personne avait renoncé, l'ordinateur d'en face gardait sa porte ouverte pour une session où personne ne venait. Le serveur est maintenant prévenu.
+
+**Un nom qui mène à plusieurs adresses.** Seule la première était essayée, et rien ne dit que c'est la bonne : toutes le sont. Pour savoir sous quelle adresse la box le montre, l'ordinateur interroge le serveur en IPv4 quand il le peut, puisque c'est la seule qu'une box change.
+
+**Le serveur ne dit plus quels noms existent.** Un mot de passe refusé répondait bien plus vite pour un nom inconnu que pour un nom connu, malgré l'intention écrite dans le code : la vérification échouait avant de calculer. Elle calcule maintenant autant dans les deux cas. Il faut mettre le serveur à jour pour en profiter.
+
+## D348. L'ordinateur regardé ne lance plus un programme toutes les trois secondes (2026-12-22, pendant MZ)
+
+**Le constat.** La forme du pointeur et le presse-papiers ne se lisent que depuis la session de l'écran, donc par un petit programme lancé là. Ces aides vivaient dix secondes et une neuve partait toutes les sept, pour qu'aucune ne survive au service. Pendant une session, l'ordinateur regardé lançait ainsi jusqu'à deux programmes toutes les sept secondes, un millier par heure. Lancer un programme coûte bien plus que ce que celui-ci vient lire : Windows lit le registre, l'antivirus regarde le programme, et tout cela au milieu du jeu de quelqu'un.
+
+**Ce qui est fait.** Une aide est lancée une fois et gardée. Elle est liée au service de la même façon que le moteur hôte : le service la lâche ou tombe, elle s'arrête aussitôt. Une autre prend sa place si elle a disparu, si l'écran est passé à une autre session de Windows, et de toute façon toutes les dix minutes, parce qu'un programme qui ne répond jamais de ce qu'il a copié peut retenir celle qui le lit. Celle qui tient les fichiers de l'ordinateur d'en face n'est jamais remplacée tant qu'elle les tient.
+
+**Ce qui n'est pas vérifié ici.** La façon de garder est essayée, le lancement dans la session de l'écran demande le service installé sous Windows. À regarder : le pointeur change de forme pendant une session, et un copier-coller passe dans les deux sens, texte, image et fichiers. Dans le journal, « reading it from the session that owns the screen » (étiquettes `pointer` et `clipboard`) une fois par session, et aucune ligne « what reads it has gone ». L'effet sur les à-coups est attendu, pas mesuré.
+
 ## Décisions ouvertes (défauts proposés, à confirmer avant le jalon concerné)
 
 - O1 (avant M5). Concurrence de sessions : défaut = 1 spectateur entrant actif avec reprise possible (takeover), plusieurs sessions sortantes autorisées.

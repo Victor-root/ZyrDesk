@@ -66,17 +66,17 @@ const TAG: &str = "clipboard";
 /// within half of one.
 const LOOK_EVERY: Duration = Duration::from_millis(200);
 
-/// How long a helper lives before it goes home of its own accord.
-///
-/// It is what stops one outliving the service that started it: nobody
-/// ends it, it simply ends.
-const HELPER_LIVES: Duration = Duration::from_secs(10);
+/// How long after a helper was refused, or went, another is started.
+const TRY_AGAIN_AFTER: Duration = Duration::from_secs(2);
 
-/// How late is too late to count on the one that is running.
-///
-/// Another is started before the last has ended, so the reading never
-/// stops between two of them.
-const START_ANOTHER_AFTER: Duration = Duration::from_secs(7);
+/// How long one helper carries before another takes its place: a program
+/// that never answers for what it put on the clipboard holds whoever
+/// reads it.
+const RENEW_AFTER: Duration = Duration::from_secs(10 * 60);
+
+/// How long the one holding the far computer's files is given to take
+/// them off the clipboard, once its mark is gone.
+const LETTING_GO: Duration = Duration::from_secs(1);
 
 /// How long the service goes on keeping a helper after the last question.
 const AFTER_THE_LAST_QUESTION: Duration = Duration::from_secs(4);
@@ -97,13 +97,14 @@ const SETTLES_WITHIN: Duration = Duration::from_secs(3);
 /// so a mark this old is a helper that has stopped writing it. Without
 /// this, a helper that died while holding the far computer's files would
 /// leave a mark nobody ever takes away, and no other helper would be
-/// started beside it for the rest of the session.
+/// started for the rest of the session.
 const A_STAND_GOES_STALE_AFTER: Duration = Duration::from_secs(2);
 
 /// The keeping of the helpers that carry it.
 static KEEPER: Keeper = Keeper::new(Timing {
     look_every: LOOK_EVERY,
-    start_another_after: START_ANOTHER_AFTER,
+    try_again_after: TRY_AGAIN_AFTER,
+    renew_after: RENEW_AFTER,
     after_the_last_question: AFTER_THE_LAST_QUESTION,
 });
 
@@ -308,14 +309,19 @@ fn more_than_it_carries(clip: &Clip, log: &Log) -> bool {
 fn keep_a_helper(log: Log) {
     std::thread::spawn(move || {
         log.write("a session is sharing this computer's clipboard");
-        KEEPER.keep(
+        let helper = KEEPER.keep(
             crate::errands::start_carrying_the_clipboard,
-            // Not while one of them is holding the far computer's files.
-            // That one stays for as long as they are on the clipboard,
-            // which can be minutes, and a second beside it would read a
-            // clipboard it can make nothing of and say so once every few
-            // seconds for the whole of that time.
-            || a_stand_is_up().is_none(),
+            // Not while one of them is holding the far computer's files:
+            // another in its place would take them off the clipboard. Its
+            // mark is believed for as long as it is there; that of one
+            // that has gone, only for as long as it is fresh.
+            |in_its_place| {
+                if in_its_place {
+                    !paths::clipboard_standing().exists()
+                } else {
+                    a_stand_is_up().is_none()
+                }
+            },
             // A paste still being served keeps all of this alive past the
             // session that started it. Everything below hangs together:
             // the helper standing in for the far computer's files, the
@@ -331,6 +337,18 @@ fn keep_a_helper(log: Log) {
             &log,
         );
         log.write("nobody is sharing it any more");
+        // Taking the mark away is how a helper holding the far computer's
+        // files is told the sessions have gone: it lets go on finding its
+        // own mark taken, since what it was holding is files nobody can
+        // send any more. Any other is simply ended.
+        let stood = a_stand_is_up().is_some();
+        let _ = std::fs::remove_file(paths::clipboard_standing());
+        if let Some(helper) = helper
+            && stood
+            && let Err(e) = helper.let_go(LETTING_GO)
+        {
+            log.write(&format!("the helper could not be waited for: {e}"));
+        }
         // Both pairs go with the asking. What this computer had copied
         // is no more a session's business once the session has gone, and
         // the next one starts on what is really on the clipboard rather
@@ -338,28 +356,23 @@ fn keep_a_helper(log: Log) {
         forget_the_pair(&paths::clipboard_here());
         forget_the_pair(&paths::clipboard_wanted());
         let _ = std::fs::remove_file(paths::clipboard_files());
-        // Taking the mark away is how a helper holding the far computer's
-        // files is told the sessions have gone: it lets go on finding its
-        // own mark taken, since what it was holding is files nobody can
-        // send any more.
-        let _ = std::fs::remove_file(paths::clipboard_standing());
         crate::transfer::forget(&log);
         *GIVEN.lock().expect("what was just given") = None;
         KEEPER.over();
     });
 }
 
-/// Reads and writes this computer's clipboard, until its time is up.
+/// Reads and writes this computer's clipboard, until the service lets go
+/// of it.
 ///
 /// This is the helper, and it only ever runs in the session that owns the
 /// screen: started anywhere else it reads a window station with no
-/// clipboard on it. It ends by itself so that nothing has to end it.
+/// clipboard on it.
 ///
-/// Files are the one thing that keeps it past its hour. What stands in
-/// for the far computer's files lives inside whoever put it on the
-/// clipboard, so a helper that has put one there cannot go home: it would
-/// take the files with it. It stays until somebody copies something else,
-/// or until the service takes its mark away.
+/// What stands in for the far computer's files lives inside whoever put
+/// it on the clipboard, so a helper that has put one there says so with a
+/// mark: the service keeps it for as long as the mark is up, and takes
+/// the mark away to have it let go of them and end.
 pub fn carry_the_clipboard_here() {
     // Taken before anything else and held to the end. Without it nothing
     // can be offered on this computer's clipboard for other programs, so
@@ -379,7 +392,6 @@ pub fn carry_the_clipboard_here() {
         "this helper is running as {}",
         zyr_system::whoever_this_is()
     ));
-    let until = Instant::now() + HELPER_LIVES;
     let mut counted: Option<u32> = None;
     // Whether this helper is the one holding the far computer's files.
     let mut standing = false;
@@ -392,12 +404,12 @@ pub fn carry_the_clipboard_here() {
     // or a picture this machine's imaging will not take, is one line and
     // not five a second for as long as the session lasts.
     let mut complained: Option<String> = None;
-    while standing || Instant::now() < until {
+    loop {
         if let Some(wanted) = written_clip(&paths::clipboard_wanted()) {
             // Files are the odd one and always were: a clipboard never
             // holds a file, so there is nothing here to put on one. What
             // goes on instead is a promise to hand them over, and that
-            // promise is what keeps this helper alive afterwards.
+            // promise lives in this helper.
             let put = if wanted.kind() == Kind::Files {
                 stand_in_for_them(&wanted).inspect(|()| {
                     standing = true;
@@ -461,18 +473,6 @@ pub fn carry_the_clipboard_here() {
             zyr_clipboard::let_go();
             standing = false;
             let _ = std::fs::remove_file(paths::clipboard_standing());
-        }
-
-        // Not while another helper on this computer is holding the far
-        // computer's files. What is on the clipboard then is that other
-        // helper's promise: this one can make nothing of it, and would
-        // read it as a clipboard carrying nothing it takes, which is the
-        // opposite of the truth. The service already refuses to start one
-        // in that state; this is the same rule for the one that was
-        // already running when the promise went up.
-        if a_stand_is_up().is_some() {
-            zyr_clipboard::answer_for(LOOK_EVERY);
-            continue;
         }
 
         // The counter is the cheap half of this: reading a picture every
@@ -603,16 +603,8 @@ fn hunted(what: &str) {
 
 /// Whether what was just found on the clipboard is already written down.
 ///
-/// Asked of the file each time and never kept from the start of a helper:
-/// that file is shared with whatever other helper is running, and one is
-/// always started before the last has died so that the reading never
-/// stops. A helper holding a stamp taken at its own start writes down,
-/// and says out loud, a copy the other has already written down and said,
-/// which is the same copy announced twice.
-///
-/// Two landing in the very same instant can still both speak. That is one
-/// line too many in a journal and nothing worse: what they write down is
-/// the same thing.
+/// Asked of the file and not remembered: the helper before this one may
+/// have written it, and the same copy would be announced twice.
 fn already_written(found: &zyr_clipboard::Found) -> bool {
     written_clip(&paths::clipboard_here()).map(|clip| clip.stamp()) == Some(found.clip.stamp())
 }
@@ -780,16 +772,5 @@ mod tests {
 
         assert_eq!(written_clip(&named), None);
         std::fs::remove_dir_all(&folder).ok();
-    }
-
-    #[test]
-    fn a_helper_is_restarted_before_the_previous_one_dies() {
-        // Without this overlap, the reading would stop between two
-        // helpers and whatever is copied in the meantime would never
-        // leave.
-        assert!(
-            START_ANOTHER_AFTER < HELPER_LIVES,
-            "a helper must be started again before the previous one ends"
-        );
     }
 }
