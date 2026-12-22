@@ -1,0 +1,57 @@
+name: Deux PC
+
+# What prepares the two test PCs, run for real on a Windows whenever it
+# changes: on a PC it opens an administrator's access, and one mistake
+# there is either a door left open or a PC nobody can reach.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+    paths:
+      - ".github/workflows/deux-pc.yml"
+      - "perf/two-pcs/**"
+
+permissions:
+  contents: read
+
+jobs:
+  scripts:
+    name: Préparer un PC et le joindre
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Préparer ce PC, deux fois
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # This machine stands in for the container as well.
+          $here = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } |
+            Select-Object -First 1).IPv4Address.IPAddress
+          cmd /c "ssh-keygen -q -t ed25519 -N """" -f $env:RUNNER_TEMP\key"
+          $key = ((Get-Content "$env:RUNNER_TEMP\key.pub") -split ' ')[0..1] -join ' '
+          "HERE=$here" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          $script = [scriptblock]::Create((Get-Content -Raw -Encoding utf8 perf\two-pcs\prepare-pc.ps1))
+          & $script -Container $here -Key $key
+          & $script -Container $here -Key $key
+      - name: Entrer par la clé, et par elle seule
+        shell: powershell
+        run: |
+          $common = '-o', 'StrictHostKeyChecking=no', '-o', 'BatchMode=yes'
+          $said = & ssh @common -i "$env:RUNNER_TEMP\key" "$env:USERNAME@$env:HERE" '(Get-Process -Id $PID).ProcessName'
+          if ($said -ne 'powershell') { throw "through the key: $said" }
+          $ways = cmd /c "ssh -v $common -o PubkeyAuthentication=no $env:USERNAME@$env:HERE exit 2>&1"
+          if ($LASTEXITCODE -eq 0) { throw 'let in without the key' }
+          if ($ways -match 'can continue: .*password') { throw 'a password is still accepted' }
+          # The key is good from the container's address and no other.
+          & ssh @common -i "$env:RUNNER_TEMP\key" "$env:USERNAME@127.0.0.1" 'exit'
+          if ($LASTEXITCODE -eq 0) { throw 'let in from another address' }
+          exit 0
+      - name: Le veilleur tourne, et ne redémarre rien tant que le réseau répond
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Start-ScheduledTask 'ZyrDesk bench watchdog'
+          do { Start-Sleep 2 } while ((Get-ScheduledTask 'ZyrDesk bench watchdog').State -eq 'Running')
+          $code = (Get-ScheduledTaskInfo 'ZyrDesk bench watchdog').LastTaskResult
+          if ($code -ne 0) { throw "the watchdog ended with $code" }
+          if (Test-Path "$env:ProgramFiles\ZyrDesk bench\silent.txt") { throw 'believes the network is lost' }

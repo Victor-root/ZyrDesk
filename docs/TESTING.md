@@ -36,6 +36,8 @@ Comparaisons obligatoires :
 
 Un PC Windows physique dédié (NVIDIA d'abord, puis un deuxième AMD ou Intel) devient runner : matrice nocturne 1080p60 et 1440p60, H.264/HEVC/AV1, direct et relais, reconnexion, écran virtuel, audio, clavier/souris synthétiques. Rapport avec tendance des métriques ; alerte sur dérive.
 
+En attendant, deux PC réels sont pilotés depuis un conteneur du réseau local par une session Claude : mise en place, règles et essais dans [docs/testing/DEUX-PC.md](testing/DEUX-PC.md), scripts dans `perf/two-pcs/`.
+
 Matrice matérielle visée à terme : NVIDIA vers NVIDIA (référence), AMD hôte, Intel hôte, GPU hybrides portables (cas support n°1), différentes générations d'encodeurs.
 
 ## 4. Scénarios manuels scriptés (par jalon)
