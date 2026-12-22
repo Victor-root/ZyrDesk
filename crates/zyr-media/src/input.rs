@@ -2,7 +2,9 @@
 //!
 //! Keys travel as set-1 scan codes, the layout-free numbering of the
 //! physical keys, so that the host's own layout gives them their meaning
-//! exactly as it would for a keyboard plugged into it.
+//! exactly as it would for a keyboard plugged into it. They are written
+//! as a Windows window is told of them, which differs from the keyboard's
+//! own numbering for two keys: Num Lock is 0x45 with E0, Pause without.
 //!
 //! Both ends keep track of what is held down. A key left down at the
 //! host because its release was never seen (the window lost the focus,

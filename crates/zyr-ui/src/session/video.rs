@@ -36,7 +36,7 @@
 // arithmetic, compiled and tested everywhere.
 #![cfg_attr(not(windows), allow(dead_code))]
 
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, Ordering};
 
 use zyr_player::{Button, InputEvent};
 use zyr_proto::fact::Fact;
@@ -63,6 +63,9 @@ static SHOWN: AtomicBool = AtomicBool::new(false);
 /// Kept here because this is where it is read: every movement of the
 /// mouse over the picture asks it, and the pointer's shape does too.
 static GAME: AtomicBool = AtomicBool::new(false);
+
+/// The buttons sent down and not yet up, one bit each.
+static BUTTONS_DOWN: AtomicU8 = AtomicU8::new(0);
 
 /// The last place sent, so that a pointer standing still is not sent
 /// again: Windows says the mouse moved for reasons of its own, a window
@@ -185,7 +188,16 @@ fn what_the_mouse_did(
     relative: bool,
     buttons: u16,
     data: u16,
+    swapped: bool,
 ) -> Vec<InputEvent> {
+    // The device says which button was pressed, not which one it stands
+    // for: that is this computer's setting for a left hand, applied here
+    // as Windows applies it to what a window is told.
+    let (left, right) = if swapped {
+        (Button::Right, Button::Left)
+    } else {
+        (Button::Left, Button::Right)
+    };
     let mut events = Vec::new();
     if relative && moved != (0, 0) {
         let short = |value: i32| value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
@@ -195,10 +207,10 @@ fn what_the_mouse_did(
         });
     }
     for (flag, button, down) in [
-        (raw::LEFT_DOWN, Button::Left, true),
-        (raw::LEFT_UP, Button::Left, false),
-        (raw::RIGHT_DOWN, Button::Right, true),
-        (raw::RIGHT_UP, Button::Right, false),
+        (raw::LEFT_DOWN, left, true),
+        (raw::LEFT_UP, left, false),
+        (raw::RIGHT_DOWN, right, true),
+        (raw::RIGHT_UP, right, false),
         (raw::MIDDLE_DOWN, Button::Middle, true),
         (raw::MIDDLE_UP, Button::Middle, false),
         (raw::X1_DOWN, Button::X1, true),
@@ -227,12 +239,46 @@ fn what_the_mouse_did(
     events
 }
 
+/// Whether what the mouse did for a game goes to it, `held` being the
+/// buttons it holds down there.
+///
+/// Everything while the hand is on the picture. Elsewhere, only the
+/// release of a button pressed on it: kept back, the game would go on
+/// firing until the same button was pressed and let go of once more.
+fn goes_to_the_game(event: &InputEvent, on_the_picture: bool, held: u8) -> bool {
+    match event {
+        InputEvent::Button {
+            button,
+            down: false,
+        } => on_the_picture || held & bit(*button) != 0,
+        _ => on_the_picture,
+    }
+}
+
+/// The bit of a button in `BUTTONS_DOWN`.
+fn bit(button: Button) -> u8 {
+    1 << button.wire()
+}
+
 /// Hands one event to the player of the session on screen, if there is
 /// one.
 fn send(event: InputEvent) {
-    if let Some(player) = crate::session::player() {
-        player.send(event);
+    let Some(player) = crate::session::player() else {
+        return;
+    };
+    match event {
+        InputEvent::Button { button, down: true } => {
+            BUTTONS_DOWN.fetch_or(bit(button), Ordering::Relaxed);
+        }
+        InputEvent::Button {
+            button,
+            down: false,
+        } => {
+            BUTTONS_DOWN.fetch_and(!bit(button), Ordering::Relaxed);
+        }
+        _ => {}
     }
+    player.send(event);
 }
 
 /* ---- The window ------------------------------------------------------- */
@@ -374,6 +420,7 @@ fn build() -> Result<isize, Fact> {
     SHOWN.store(false, Ordering::Relaxed);
     ITS_WINDOW.store(window as isize, Ordering::Relaxed);
     LAST_PLACE.store(u32::MAX, Ordering::Relaxed);
+    BUTTONS_DOWN.store(0, Ordering::Relaxed);
     note(&format!(
         "picture's window ready, {}x{} px",
         inside.right, inside.bottom
@@ -692,6 +739,7 @@ unsafe extern "system" fn answer(
             if let Some(player) = crate::session::player() {
                 player.release_everything();
             }
+            BUTTONS_DOWN.store(0, Ordering::Relaxed);
             crate::session::system_keys::forget_what_was_taken();
             crate::session::picture::shut_the_pointer_in(crate::session::picture::Cage::Free);
             // SAFETY: no argument; the mouse is only let go if ours.
@@ -773,10 +821,14 @@ unsafe extern "system" fn answer(
                 }
             }
             // A game reads its buttons from the device, with its
-            // movement.
+            // movement. A click on the picture with the menu open is the
+            // hand coming back to the game: the menu goes, and the click
+            // with it.
             if !in_a_game() {
                 pointer_at(with);
                 send(InputEvent::Button { button, down });
+            } else if down && crate::session::floating::menu::is_open() {
+                crate::session::floating::menu::show(false);
             }
             // The side buttons are answered « done », which is what the
             // system asks of whoever takes them.
@@ -804,9 +856,14 @@ unsafe extern "system" fn answer(
             0
         }
         WM_INPUT => {
-            if in_a_game() && the_pointer_is_over(window) {
+            // A hand in the menu is not playing.
+            if in_a_game() {
+                let playing =
+                    !crate::session::floating::menu::is_open() && the_pointer_is_over(window);
                 for event in read_the_mouse(with) {
-                    send(event);
+                    if goes_to_the_game(&event, playing, BUTTONS_DOWN.load(Ordering::Relaxed)) {
+                        send(event);
+                    }
                 }
             }
             // Handed on in every case: the system cleans up after the
@@ -923,6 +980,7 @@ fn read_the_mouse(with: isize) -> Vec<InputEvent> {
         GetRawInputData, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTHEADER, RID_INPUT,
         RIM_TYPEMOUSE,
     };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
 
     // SAFETY: a plain block of numbers, filled in below.
     let mut report: RAWINPUT = unsafe { std::mem::zeroed() };
@@ -951,13 +1009,16 @@ fn read_the_mouse(with: isize) -> Vec<InputEvent> {
         mouse.usFlags & MOUSE_MOVE_ABSOLUTE == 0,
         buttons.usButtonFlags,
         buttons.usButtonData,
+        // SAFETY: a plain getter, of a setting of the system.
+        unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0,
     )
 }
 
 /// Draws the pointer over the picture: the far computer's shape on a
 /// desktop, or the picture of the one a program drew for itself there;
 /// none at all in a game or while the far computer draws its own into the
-/// picture.
+/// picture. In a game with the menu open, this computer's own arrow: the
+/// hand is on its way to the menu or back.
 #[cfg(windows)]
 fn put_on_the_pointer() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -975,7 +1036,7 @@ fn put_on_the_pointer() {
         return;
     }
     let shape = if in_a_game() {
-        None
+        crate::session::floating::menu::is_open().then_some(IDC_ARROW)
     } else {
         match far {
             Pointer::Arrow => Some(IDC_ARROW),
@@ -1103,6 +1164,7 @@ mod tests {
             true,
             raw::LEFT_DOWN | raw::X2_UP | raw::WHEEL,
             (-120i16) as u16,
+            false,
         );
         assert_eq!(
             events,
@@ -1123,7 +1185,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            what_the_mouse_did((0, 0), true, raw::WHEEL_ACROSS, 240),
+            what_the_mouse_did((0, 0), true, raw::WHEEL_ACROSS, 240, false),
             vec![InputEvent::Wheel {
                 vertical: 0,
                 horizontal: 240
@@ -1132,14 +1194,53 @@ mod tests {
     }
 
     #[test]
+    fn a_mouse_set_for_a_left_hand_is_one_in_a_game_too() {
+        let pressed = |button| InputEvent::Button { button, down: true };
+        let both = raw::LEFT_DOWN | raw::RIGHT_DOWN;
+        assert_eq!(
+            what_the_mouse_did((0, 0), true, both, 0, true),
+            vec![pressed(Button::Right), pressed(Button::Left)]
+        );
+        assert_eq!(
+            what_the_mouse_did((0, 0), true, both, 0, false),
+            vec![pressed(Button::Left), pressed(Button::Right)]
+        );
+    }
+
+    #[test]
+    fn a_button_pressed_on_the_picture_is_let_go_of_wherever_the_hand_is() {
+        let button = |button, down| InputEvent::Button { button, down };
+        let held = bit(Button::Left);
+        assert!(goes_to_the_game(&button(Button::Left, false), false, held));
+        // Off the picture, nothing else is the game's: a press, the
+        // release of a button it never saw go down, a movement.
+        assert!(!goes_to_the_game(&button(Button::Left, true), false, held));
+        assert!(!goes_to_the_game(
+            &button(Button::Right, false),
+            false,
+            held
+        ));
+        let moved = InputEvent::PointerBy { dx: 1, dy: 1 };
+        assert!(!goes_to_the_game(&moved, false, held));
+        // On it, everything is.
+        for event in [
+            button(Button::Left, true),
+            button(Button::Right, false),
+            moved,
+        ] {
+            assert!(goes_to_the_game(&event, true, 0));
+        }
+    }
+
+    #[test]
     fn a_mouse_that_says_where_it_is_gives_a_game_no_movement() {
         // What a remote desktop or a virtual machine hands this computer.
-        assert!(what_the_mouse_did((30_000, 20_000), false, 0, 0).is_empty());
+        assert!(what_the_mouse_did((30_000, 20_000), false, 0, 0, false).is_empty());
         // A report of nothing is nothing.
-        assert!(what_the_mouse_did((0, 0), true, 0, 0).is_empty());
+        assert!(what_the_mouse_did((0, 0), true, 0, 0, false).is_empty());
         // And a jump beyond what a report carries is held to it.
         assert_eq!(
-            what_the_mouse_did((100_000, -100_000), true, 0, 0),
+            what_the_mouse_did((100_000, -100_000), true, 0, 0, false),
             vec![InputEvent::PointerBy {
                 dx: i16::MAX,
                 dy: i16::MIN

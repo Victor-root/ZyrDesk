@@ -608,9 +608,14 @@ fn drive(app: &App, wanted: Wanted, preferred: Preferred) {
     let Some(log) = crate::shell::journal::the_log() else {
         return finish(app, Some(Fact::new("window.no_journal")));
     };
+    // This program draws the picture and sends the keys and the mouse: a
+    // busy computer serves it first until the session is over, as the far
+    // one does its engine.
+    let _ahead = zyr_system::put_ahead(&log);
     let mut stage = OnScreen {
         app: app.clone(),
         preferred,
+        left: None,
         log: log.clone(),
     };
     let trouble = zyr_session::see_it_through(wanted, &mut stage, &log);
@@ -622,8 +627,26 @@ struct OnScreen {
     app: App,
     /// What was chosen, read again each time the way is opened again.
     preferred: Preferred,
+    /// Where the switches of the picture that fell over were left, for the
+    /// one that takes its place.
+    left: Option<Left>,
     /// The window's journal, which the player writes in as well.
     log: Log,
+}
+
+/// The switches a person throws during a session and that are written
+/// down nowhere, as they stood when its picture went.
+///
+/// A picture that comes back is the same session to whoever watches it: a
+/// game whose mouse turned back into a desktop's under the hand, or a
+/// sound hushed that starts again, is a session changed by an accident of
+/// the network.
+#[derive(Clone, Copy)]
+struct Left {
+    /// Whether the mouse was a desktop's rather than a game's.
+    absolute_mouse: bool,
+    /// Whether the session's sound was hushed on this computer.
+    muted: bool,
 }
 
 impl Stage for OnScreen {
@@ -638,8 +661,10 @@ impl Stage for OnScreen {
     }
 
     fn play(&mut self, opened: Opened, shown: &mut dyn FnMut()) -> Result<Ending, Fact> {
-        let showing = Showing::start(&self.app, opened, &self.preferred, &self.log)?;
-        Ok(showing.until_it_ends(&self.app, shown))
+        let showing = Showing::start(&self.app, opened, &self.preferred, self.left, &self.log)?;
+        let (ending, left) = showing.until_it_ends(&self.app, shown);
+        self.left = Some(left);
+        Ok(ending)
     }
 
     fn coming_back(&self, attempt: u32) {
@@ -653,6 +678,9 @@ impl Stage for OnScreen {
         self.preferred = crate::shell::app::block_on(crate::shell::settings::what_was_chosen())
             .unwrap_or(self.preferred);
         (wanted.settings, wanted.far_magnification) = what_to_ask_for(&self.app, self.preferred);
+        if let Some(left) = self.left {
+            wanted.settings.absolute_mouse = left.absolute_mouse;
+        }
         wanted.hush_the_far_speakers = self.preferred.mute_far_speakers;
         // And whether that computer is to grow a screen for this session
         // at all, which is the one thing the resolution decides over there.
@@ -674,8 +702,15 @@ struct Showing {
 
 impl Showing {
     /// Makes the picture's window and starts the player in it, writing
-    /// in that journal.
-    fn start(app: &App, opened: Opened, preferred: &Preferred, log: &Log) -> Result<Showing, Fact> {
+    /// in that journal. `left` is where the picture this one takes the
+    /// place of left its switches, if there was one.
+    fn start(
+        app: &App,
+        opened: Opened,
+        preferred: &Preferred,
+        left: Option<Left>,
+        log: &Log,
+    ) -> Result<Showing, Fact> {
         let Opened {
             link,
             settings,
@@ -703,8 +738,12 @@ impl Showing {
         };
         note(&format!("player plugged into {link}"));
         // The switches of this window start where the settings put them,
-        // and the mouse where the session was opened with it.
-        crate::session::floating::adopt(app, preferred);
+        // or stay where the picture before left them, and the mouse where
+        // the session was opened with it.
+        match left {
+            None => crate::session::floating::adopt(app, preferred),
+            Some(left) => player.set_muted(left.muted),
+        }
         crate::session::system_keys::start_as(preferred.system_keys);
         crate::session::video::play_a_game(app, !settings.absolute_mouse);
         *PLAYING.lock().expect("played session") = Some(Playing {
@@ -722,8 +761,9 @@ impl Showing {
     }
 
     /// Follows what the player says until the session ends, and says how
-    /// it ended. `shown` is told the moment its first picture is on screen.
-    fn until_it_ends(self, app: &App, shown: &mut dyn FnMut()) -> Ending {
+    /// it ended and where its switches were left. `shown` is told the
+    /// moment its first picture is on screen.
+    fn until_it_ends(self, app: &App, shown: &mut dyn FnMut()) -> (Ending, Left) {
         let Showing {
             player,
             heard,
@@ -791,6 +831,11 @@ impl Showing {
                 Event::Ended(ending) => break ending,
             }
         };
+        // Read before anything is put away.
+        let left = Left {
+            absolute_mouse: !crate::session::video::in_a_game(),
+            muted: player.muted(),
+        };
         // The picture first, so that nothing hangs a button over it again
         // while the rest is put away.
         crate::session::video::close(app);
@@ -800,7 +845,7 @@ impl Showing {
         crate::session::picture::shut_the_pointer_in(crate::session::picture::Cage::Free);
         drop(player);
         drop(way);
-        ending
+        (ending, left)
     }
 }
 

@@ -2,11 +2,15 @@
 //! sound card asks for them.
 //!
 //! Packets wait in a small jitter buffer that puts them back in order.
-//! One that never came is played as silence, ten milliseconds of it,
-//! rather than waited for: the delay a wait would add is heard for the
-//! rest of the session, a gap only once. When nothing is there at all,
-//! the host being silent, the card is given silence and nothing is
-//! counted.
+//! One that never came is passed over rather than waited for: the delay
+//! a wait would add is heard for the rest of the session, a gap only
+//! once. When nothing is there at all, the host being silent, the card is
+//! given silence and nothing is counted.
+//!
+//! A sound cut off is a click, much louder to the ear than the few
+//! milliseconds it lacks. So the sound before a gap dies away, played
+//! backwards from its last sample, and the one after it rises; and a
+//! delay grown too long is worked off by melting two packets into one.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -26,6 +30,12 @@ pub const TAG: &str = "sound";
 
 /// Samples in one packet, both channels interleaved.
 pub const PACKET: usize = OPUS_FRAME * 2;
+
+/// Frames over which a sound that stops dies away: five milliseconds.
+const DYING: usize = 240;
+
+/// Frames over which a sound that starts again rises: two milliseconds.
+const RISING: usize = 96;
 
 /// What one packet plays for.
 const TURN: Duration = Duration::from_millis(10);
@@ -52,6 +62,9 @@ pub struct Sound {
     /// Samples decoded and not played yet, from `at` on.
     pending: Vec<f32>,
     at: usize,
+    /// Whether nothing is being heard: before the first packet, and since
+    /// the last gap.
+    quiet: bool,
     counters: SoundTallies,
     malformed: Seldom,
     broken: Seldom,
@@ -71,6 +84,7 @@ impl Sound {
             decoder: OpusDecoder::open(ff)?,
             pending: Vec::with_capacity(PACKET),
             at: 0,
+            quiet: true,
             counters: SoundTallies::default(),
             malformed: Seldom::default(),
             broken: Seldom::default(),
@@ -107,29 +121,29 @@ impl Sound {
                 continue;
             }
             match self.jitter.pop() {
-                Popped::Packet(packet) => {
-                    match self.decoder.decode(&packet) {
-                        Ok(samples) => {
-                            self.counters.decoded += 1;
-                            self.pending = samples;
-                            self.at = 0;
-                        }
-                        Err(e) => {
-                            self.counters.broken += 1;
-                            self.broken.note(&self.log, now, |times| {
-                            format!("sound packet refused by the decoder: {e} ({times} since last said)")
-                        });
-                            self.silence();
-                        }
+                Popped::Packet(packet) => match self.decoded(&packet, now) {
+                    Some(samples) => self.play(samples),
+                    None => self.pass_over(),
+                },
+                Popped::Melted(first, second) => {
+                    // Both through the decoder, in their order: each
+                    // packet leans on the one before it.
+                    let first = self.decoded(&first, now);
+                    let second = self.decoded(&second, now);
+                    match (first, second) {
+                        (Some(first), Some(second)) => self.play(melted(first, &second)),
+                        (Some(samples), None) | (None, Some(samples)) => self.play(samples),
+                        (None, None) => self.pass_over(),
                     }
                 }
                 Popped::Missing => {
                     self.counters.concealed += 1;
                     self.concealed.note(&self.log, now, |times| {
-                        format!("sound packet missing, played as silence ({times} since last said)")
+                        format!("sound packet missing, passed over ({times} since last said)")
                     });
-                    self.silence();
+                    self.pass_over();
                 }
+                Popped::Empty if !self.quiet => self.die_away(),
                 Popped::Empty => {
                     out[filled..].fill(0.0);
                     break;
@@ -141,11 +155,80 @@ impl Sound {
         tallies.sound = self.counters;
     }
 
-    fn silence(&mut self) {
-        self.pending.clear();
+    /// A packet through the decoder, or nothing when it refuses it.
+    fn decoded(&mut self, packet: &[u8], now: Instant) -> Option<Vec<f32>> {
+        match self.decoder.decode(packet) {
+            Ok(samples) => {
+                self.counters.decoded += 1;
+                Some(samples)
+            }
+            Err(e) => {
+                self.counters.broken += 1;
+                self.broken.note(&self.log, now, |times| {
+                    format!("sound packet refused by the decoder: {e} ({times} since last said)")
+                });
+                None
+            }
+        }
+    }
+
+    /// Those samples are due next, rising from nothing after a gap.
+    fn play(&mut self, mut samples: Vec<f32>) {
+        if self.quiet {
+            for (at, frame) in samples.chunks_mut(2).take(RISING).enumerate() {
+                let loud = at as f32 / RISING as f32;
+                frame.iter_mut().for_each(|sample| *sample *= loud);
+            }
+            self.quiet = false;
+        }
+        self.pending = samples;
+        self.at = 0;
+    }
+
+    /// The end of the sound before a gap: what was just played, backwards
+    /// from its last sample and dying away, which leaves nothing cut.
+    fn die_away(&mut self) {
+        let dying = DYING.min(self.pending.len() / 2);
+        self.pending = (0..dying)
+            .zip(self.pending.chunks_exact(2).rev())
+            .flat_map(|(at, frame)| {
+                let loud = 1.0 - (at + 1) as f32 / dying as f32;
+                [frame[0] * loud, frame[1] * loud]
+            })
+            .collect();
+        self.at = 0;
+        self.quiet = true;
+    }
+
+    /// One packet's time with no packet to play in it: the sound before
+    /// dies away, then silence.
+    fn pass_over(&mut self) {
+        if self.quiet {
+            self.pending.clear();
+        } else {
+            self.die_away();
+        }
         self.pending.resize(PACKET, 0.0);
         self.at = 0;
     }
+}
+
+/// Two packets that follow each other, in the time of one: the first
+/// gives way to the second, which starts where the sound was and ends
+/// where it goes on.
+fn melted(mut first: Vec<f32>, second: &[f32]) -> Vec<f32> {
+    let frames = first.len().min(second.len()) / 2;
+    for (at, (frame, after)) in first
+        .chunks_exact_mut(2)
+        .zip(second.chunks_exact(2))
+        .enumerate()
+    {
+        let along = (at + 1) as f32 / frames as f32;
+        for (sample, after) in frame.iter_mut().zip(after) {
+            *sample += (after - *sample) * along;
+        }
+    }
+    first
 }
 
 /// The sound thread with no sound card: packets are decoded at the pace
@@ -197,7 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_packet_is_played_as_silence_and_counted() {
+    fn a_missing_packet_is_passed_over_without_a_click_and_counted() {
         let (mut sound, tallies) = opened();
         let now = Instant::now();
         for (sequence, datagram) in testing::sound(6).iter().enumerate() {
@@ -217,13 +300,72 @@ mod tests {
         let silent = |samples: &[f32]| samples.iter().all(|sample| *sample == 0.0);
         let heard = |samples: &[f32]| samples.iter().any(|sample| sample.abs() > 0.1);
         assert!(heard(&played[2]));
-        assert!(silent(&played[3]));
+        // The sound dies away, then nothing until the next packet.
+        assert!(silent(&played[3][DYING * 2..]));
         assert!(heard(&played[4]));
         assert!(heard(&played[5]));
-        // Every packet played, the buffer then runs dry: silence, and
-        // nothing concealed.
-        assert!(silent(&played[6]));
+        // Every packet played, the buffer then runs dry: the sound dies
+        // away the same, and nothing is concealed.
+        assert!(silent(&played[6][DYING * 2..]));
         assert_eq!(tallies.jitter.underruns, 1);
+        // Nothing jumps anywhere, by more than the sound itself moves
+        // from one sample to the next.
+        let whole = played.concat();
+        let steps = |samples: &[f32]| {
+            samples
+                .iter()
+                .zip(&samples[2..])
+                .map(|(before, after)| (after - before).abs())
+                .fold(0.0f32, f32::max)
+        };
+        let ordinary = steps(&played[2]);
+        assert!(
+            steps(&whole) <= ordinary * 1.5,
+            "{} for {ordinary}",
+            steps(&whole)
+        );
+        assert!(whole[..2].iter().all(|sample| *sample == 0.0));
+    }
+
+    #[test]
+    fn two_packets_melted_start_where_the_first_does_and_end_where_the_second_does() {
+        let frames = PACKET / 2;
+        let ramp = |from: usize| -> Vec<f32> {
+            (from..from + frames)
+                .flat_map(|at| [at as f32, -(at as f32)])
+                .collect()
+        };
+        let both = melted(ramp(0), &ramp(frames));
+        assert_eq!(both.len(), PACKET);
+        assert!((both[0] - 1.0).abs() <= 1.0, "{}", both[0]);
+        assert_eq!(both[PACKET - 2], (2 * frames - 1) as f32);
+        assert_eq!(both[PACKET - 1], -((2 * frames - 1) as f32));
+        // And climbs all the way, twice as fast.
+        for pair in both.chunks_exact(2).collect::<Vec<_>>().windows(2) {
+            assert!(pair[1][0] > pair[0][0]);
+        }
+    }
+
+    #[test]
+    fn a_delay_too_long_is_worked_off_with_every_packet_still_decoded() {
+        let (mut sound, tallies) = opened();
+        let now = Instant::now();
+        let mut packets = testing::sound(600).into_iter();
+        for datagram in packets.by_ref().take(5) {
+            sound.take(&datagram, now);
+        }
+        let mut out = vec![0.0f32; PACKET];
+        let mut turns = 0;
+        for datagram in packets {
+            sound.fill(&mut out, now);
+            turns += 1;
+            assert!(out.iter().any(|sample| sample.abs() > 0.1), "turn {turns}");
+            sound.take(&datagram, now);
+        }
+        let tallies = lock(&tallies).clone();
+        assert_eq!(tallies.jitter.melted, 2);
+        assert_eq!(tallies.sound.decoded, turns + 2);
+        assert_eq!((tallies.jitter.dropped, tallies.jitter.underruns), (0, 0));
     }
 
     #[test]

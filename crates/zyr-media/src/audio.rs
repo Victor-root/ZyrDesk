@@ -26,6 +26,14 @@ pub const DEFAULT_DEPTH: usize = 2;
 /// back to it: this much reordering is waited for, and never more delay.
 const HEADROOM: usize = 4;
 
+/// Turns looked back on before a delay grown too long is brought back by
+/// one of them: two seconds.
+///
+/// Long enough that a road that trembles keeps what it needs, short
+/// enough that the sound is back with the picture a few seconds after a
+/// hiccup.
+const LOOKED_BACK: usize = 200;
+
 const VERSION: u8 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +81,9 @@ pub fn read_audio(datagram: &[u8]) -> Result<(AudioHeader, &[u8]), WireError> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Popped {
     Packet(Vec<u8>),
+    /// Two packets for one turn: to be melted into each other, so that
+    /// the sound comes back by a turn with nothing heard of it.
+    Melted(Vec<u8>, Vec<u8>),
     /// That packet never came while later ones did: to be concealed.
     Missing,
     /// Nothing to play: the host is silent, or the buffer is filling up
@@ -92,6 +103,8 @@ pub struct JitterCounters {
     /// Packets dropped to bring a buffer grown too long back to its
     /// depth.
     pub dropped: u64,
+    /// Turns the delay was brought back by, two packets melted into one.
+    pub melted: u64,
     /// Times the buffer ran dry while playing.
     pub underruns: u64,
 }
@@ -102,7 +115,10 @@ pub struct JitterCounters {
 /// the buffer runs dry, which is what a host falling silent looks like:
 /// the sound that follows starts afresh, with no gap to conceal. No more
 /// than `depth` plus a small headroom is ever held, the oldest being
-/// dropped when more comes, so that the delay stays what was chosen.
+/// dropped when more comes. Within that headroom, a delay that no longer
+/// serves is worked off: packets that came in a burst after a hiccup, or
+/// a host whose clock runs a little faster than the card here, would
+/// otherwise leave the sound behind the picture for the whole session.
 #[derive(Debug, Clone)]
 pub struct JitterBuffer {
     depth: usize,
@@ -116,6 +132,13 @@ pub struct JitterBuffer {
     reach: usize,
     held: usize,
     playing: bool,
+    /// The fewest turns there were when one was asked for, over the turns
+    /// looked back on so far.
+    fewest: usize,
+    looked_back: usize,
+    /// Whether one turn is to be made up as soon as two packets that
+    /// follow each other are there.
+    too_long: bool,
     counters: JitterCounters,
 }
 
@@ -137,6 +160,9 @@ impl JitterBuffer {
             reach: 0,
             held: 0,
             playing: false,
+            fewest: usize::MAX,
+            looked_back: 0,
+            too_long: false,
             counters: JitterCounters::default(),
         }
     }
@@ -158,6 +184,7 @@ impl JitterBuffer {
             // Too far ahead to hold: keep the newest `depth` turns.
             let drop = ahead + 1 - self.depth;
             self.skip(drop);
+            self.look_afresh();
             ahead -= drop;
         }
         self.store(ahead, packet);
@@ -175,7 +202,12 @@ impl JitterBuffer {
             self.playing = false;
             self.next = None;
             self.counters.underruns += 1;
+            self.look_afresh();
             return Popped::Empty;
+        }
+        self.look_back();
+        if let Some((first, second)) = self.made_up() {
+            return Popped::Melted(first, second);
         }
         let slot = self.slots[self.head].take();
         self.advance(1);
@@ -193,6 +225,40 @@ impl JitterBuffer {
 
     pub fn counters(&self) -> JitterCounters {
         self.counters
+    }
+
+    /// Weighs the delay: one that never fell to the depth over all the
+    /// turns looked back on holds a turn that served nothing.
+    fn look_back(&mut self) {
+        self.fewest = self.fewest.min(self.reach);
+        self.looked_back += 1;
+        if self.looked_back >= LOOKED_BACK {
+            let too_long = self.fewest > self.depth;
+            self.look_afresh();
+            self.too_long = too_long;
+        }
+    }
+
+    fn look_afresh(&mut self) {
+        self.fewest = usize::MAX;
+        self.looked_back = 0;
+        self.too_long = false;
+    }
+
+    /// The two packets due next, when a turn is to be made up and both
+    /// are there.
+    fn made_up(&mut self) -> Option<(Vec<u8>, Vec<u8>)> {
+        let after = (self.head + 1) % self.slots.len();
+        if !self.too_long || self.slots[after].is_none() {
+            return None;
+        }
+        let first = self.slots[self.head].take()?;
+        let second = self.slots[after].take()?;
+        self.advance(2);
+        self.held -= 2;
+        self.counters.melted += 1;
+        self.look_afresh();
+        Some((first, second))
     }
 
     /// A packet older than the one due next: too late once playing, but
@@ -382,6 +448,69 @@ mod tests {
         assert_eq!(buffer.counters().dropped, 5);
     }
 
+    /// Plays `turns` turns of a road that brings one packet per turn, and
+    /// answers the turns that melted two.
+    fn steady(buffer: &mut JitterBuffer, sequence: &mut u16, turns: usize) -> usize {
+        let mut melted = 0;
+        for _ in 0..turns {
+            buffer.push(*sequence, &packet(*sequence));
+            *sequence += 1;
+            match buffer.pop() {
+                Popped::Packet(_) => {}
+                Popped::Melted(..) => melted += 1,
+                other => panic!("{other:?}"),
+            }
+        }
+        melted
+    }
+
+    #[test]
+    fn a_delay_left_by_a_burst_is_worked_off_a_turn_at_a_time() {
+        let mut buffer = JitterBuffer::new(2);
+        let mut sequence = 0;
+        // Four packets at once after a hiccup, and the one of the first
+        // turn: three turns more than the depth.
+        for _ in 0..4 {
+            buffer.push(sequence, &packet(sequence));
+            sequence += 1;
+        }
+        assert_eq!(steady(&mut buffer, &mut sequence, LOOKED_BACK), 1);
+        assert_eq!(steady(&mut buffer, &mut sequence, LOOKED_BACK), 1);
+        assert_eq!(steady(&mut buffer, &mut sequence, LOOKED_BACK), 1);
+        // Down to the depth, it stays there: nothing more is made up.
+        assert_eq!(steady(&mut buffer, &mut sequence, LOOKED_BACK * 5), 0);
+        let counters = buffer.counters();
+        assert_eq!((counters.melted, counters.dropped), (3, 0));
+        assert_eq!((counters.missing, counters.underruns), (0, 0));
+    }
+
+    #[test]
+    fn a_delay_a_trembling_road_makes_use_of_is_kept() {
+        let mut buffer = JitterBuffer::new(2);
+        let mut sequence = 0;
+        for _ in 0..3 {
+            buffer.push(sequence, &packet(sequence));
+            sequence += 1;
+        }
+        // Once a second, two packets come late, all together.
+        for _ in 0..50 {
+            for turn in 0..100 {
+                let arriving = match turn {
+                    97 | 98 => 0,
+                    99 => 3,
+                    _ => 1,
+                };
+                for _ in 0..arriving {
+                    buffer.push(sequence, &packet(sequence));
+                    sequence += 1;
+                }
+                assert!(matches!(buffer.pop(), Popped::Packet(_)));
+            }
+        }
+        assert_eq!(buffer.counters().melted, 0);
+        assert_eq!(buffer.counters().underruns, 0);
+    }
+
     #[test]
     fn a_jump_far_ahead_keeps_only_what_follows_it() {
         let mut buffer = JitterBuffer::new(2);
@@ -452,6 +581,17 @@ mod tests {
                         }
                         last_played = Some(now);
                         played += 1;
+                    }
+                    Popped::Melted(first, second) => {
+                        for bytes in [first, second] {
+                            let now = u16::from_le_bytes([bytes[0], bytes[1]]);
+                            if let Some(before) = last_played {
+                                let after = now.wrapping_sub(before);
+                                assert!(after != 0 && after < 0x8000, "{before} then {now}");
+                            }
+                            last_played = Some(now);
+                            played += 1;
+                        }
                     }
                     Popped::Missing => {}
                     Popped::Empty => last_played = None,

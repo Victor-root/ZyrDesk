@@ -61,7 +61,9 @@ impl Held {
     /// only be given back there, which is why neither of them is done
     /// here.
     pub fn hold(&self, put: fn() -> isize, take_back: fn(isize)) -> Option<bool> {
-        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+        };
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             DispatchMessageW, GetMessageW, PM_NOREMOVE, PeekMessageW,
         };
@@ -72,6 +74,12 @@ impl Held {
         }
         let (say, hear) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
+            // Before the threads that draw: every keystroke of the
+            // computer waits for this one.
+            //
+            // SAFETY: the pseudo handle of this thread, and one of the
+            // system's own priorities; refused, it keeps the ordinary one.
+            unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
             let mut hook = put();
             let mut message = nothing_yet();
             // A thread has nowhere to receive a message until it has

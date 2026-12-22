@@ -69,7 +69,7 @@ use zyr_proto::log::Log;
 
 use super::device::{self, Device, INTEL};
 use super::refreshes::Refreshes;
-use super::{FineTimers, Multimedia, code_and_words, failure};
+use super::{Awake, FineTimers, Multimedia, code_and_words, failure};
 use crate::present::{Displayed, Fault, Pictures, Presenter, Rect, Shown, letterbox};
 
 /// The shaders, compiled when the player starts: d3dcompiler_47.dll
@@ -156,6 +156,8 @@ pub struct Screen {
     _playback: Multimedia,
     /// Waits as short as asked while the window plays.
     _timers: FineTimers,
+    /// The screen kept on while the window plays.
+    _awake: Awake,
     /// When the screen refreshes, for when the swap chain does not say.
     refreshes: Refreshes,
     log: Log,
@@ -171,6 +173,7 @@ impl Screen {
             mmcss: false,
             _playback: Multimedia::join(w!("Playback"), log),
             _timers: FineTimers::ask(log),
+            _awake: Awake::keep(log),
             refreshes: Refreshes::follow(hwnd, log),
             log: log.clone(),
         };

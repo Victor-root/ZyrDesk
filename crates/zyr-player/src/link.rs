@@ -6,7 +6,8 @@
 //! measures. Everything the player says to the engine leaves from here
 //! too, in the order it was said, with nothing held back to be grouped:
 //! what is already waiting when a message leaves goes with it, nothing
-//! more.
+//! more. The one exception is a mouse faster than anything that could
+//! follow it, see [`BETWEEN_MOVES`].
 //!
 //! The media threads are never kept waiting by the link: a datagram
 //! finding its thread behind is dropped and counted rather than queued
@@ -57,6 +58,18 @@ const LET_GO_WITHIN: Duration = Duration::from_secs(2);
 /// Control messages gathered into one frame of the link at most, in
 /// bytes: whatever is waiting, up to this.
 const GATHERED: usize = 64 * 1024;
+
+/// How close together two messages made of nothing but mouse movement
+/// may leave.
+///
+/// A mouse reports up to eight thousand times a second, and each report
+/// sent alone is a packet for both services and a turn for the far
+/// computer's own input queue, for a picture drawn a few hundred times a
+/// second at most. Reports closer than this are added up instead. It is
+/// half the period of an ordinary fast mouse, which is never kept
+/// waiting; and a key, a button or the wheel takes with it at once what
+/// was waiting.
+const BETWEEN_MOVES: Duration = Duration::from_micros(500);
 
 /// How often what the road did is written down, while pictures come.
 const ROAD_EVERY: Duration = Duration::from_secs(1);
@@ -169,7 +182,7 @@ struct Session {
     last_notice: Option<Fact>,
     relayed: Option<bool>,
     counters: LinkTallies,
-    out: UnboundedSender<Vec<u8>>,
+    out: UnboundedSender<ToEngine>,
     video: SyncSender<VideoInput>,
     audio: SyncSender<Bytes>,
     size: Arc<Mutex<Option<(u32, u32)>>>,
@@ -277,7 +290,7 @@ async fn session(link: Link, parts: Parts) {
             }
             _ = ping.tick(), if session.hello_sent => {
                 let sent_us = session.clock.now();
-                session.say(&ToEngine::Ping { sent_us });
+                session.say(ToEngine::Ping { sent_us });
             }
             _ = road_said.tick() => session.road_said(),
         }
@@ -507,7 +520,7 @@ impl Session {
                 if self.hello_sent {
                     self.log
                         .write(&format!("asking for {}", described(&wanted)));
-                    self.say(&ToEngine::Change { wanted });
+                    self.say(ToEngine::Change { wanted });
                 }
             }
             Order::Input(event) => {
@@ -539,7 +552,7 @@ impl Session {
                 let _ = self.video.try_send(VideoInput::Resized);
             }
             Order::Stop => {
-                self.say(&ToEngine::Bye);
+                self.say(ToEngine::Bye);
                 return Some(Ending::Asked);
             }
         }
@@ -554,7 +567,7 @@ impl Session {
                     described(&self.wanted),
                     names(decodable)
                 ));
-                self.say(&ToEngine::Hello {
+                self.say(ToEngine::Hello {
                     version: MEDIA_VERSION,
                     wanted: self.wanted,
                     decodable,
@@ -562,11 +575,11 @@ impl Session {
                 self.hello_sent = true;
             }
             Inner::Recover(Recover { stream, frame }) => {
-                self.say(&ToEngine::Recover { stream, frame });
+                self.say(ToEngine::Recover { stream, frame });
             }
             Inner::Crossed(crossed) => self.crossed(crossed),
             Inner::Failed(reason) => {
-                self.say(&ToEngine::Bye);
+                self.say(ToEngine::Bye);
                 return Some(Ending::EngineFailed(reason));
             }
         }
@@ -608,7 +621,7 @@ impl Session {
             },
             ceiling.arrived_kbps
         ));
-        self.say(&ToEngine::Ceiling { kbps: ceiling.kbps });
+        self.say(ToEngine::Ceiling { kbps: ceiling.kbps });
     }
 
     /// Writes down what the road did since the last time, if pictures
@@ -645,14 +658,12 @@ impl Session {
         }
         self.counters.sent += 1;
         self.publish();
-        self.say(&ToEngine::Input(event));
+        self.say(ToEngine::Input(event));
     }
 
-    fn say(&self, message: &ToEngine) {
-        let mut bytes = Vec::new();
-        message.write(&mut bytes);
+    fn say(&self, message: ToEngine) {
         // The writer only goes away with the session.
-        let _ = self.out.send(bytes);
+        let _ = self.out.send(message);
     }
 
     fn video_refused(&mut self, refused: TrySendError<VideoInput>) {
@@ -694,18 +705,95 @@ impl Session {
 
 /// Sends what the session says, gathering into one frame of the link
 /// whatever is already waiting.
-async fn write(mut writer: LinkWriter, mut pending: UnboundedReceiver<Vec<u8>>, log: Log) {
-    while let Some(mut bytes) = pending.recv().await {
-        while bytes.len() < GATHERED {
-            match pending.try_recv() {
-                Ok(more) => bytes.extend_from_slice(&more),
-                Err(_) => break,
+async fn write(mut writer: LinkWriter, mut pending: UnboundedReceiver<ToEngine>, log: Log) {
+    let mut moved: Option<Instant> = None;
+    while let Some(message) = pending.recv().await {
+        let mut batch = Batch::default();
+        batch.add(message);
+        loop {
+            while batch.bytes.len() < GATHERED {
+                match pending.try_recv() {
+                    Ok(message) => batch.add(message),
+                    Err(_) => break,
+                }
+            }
+            let due = moved.map(|moved| moved + BETWEEN_MOVES);
+            let Some(due) = due.filter(|due| batch.only_moves() && Instant::now() < *due) else {
+                break;
+            };
+            match tokio::time::timeout_at(due.into(), pending.recv()).await {
+                Ok(Some(message)) => batch.add(message),
+                Ok(None) | Err(_) => break,
             }
         }
-        if let Err(e) = writer.send(Channel::Control, &bytes).await {
+        if batch.only_moves() {
+            moved = Some(Instant::now());
+        }
+        if let Err(e) = writer.send(Channel::Control, &batch.whole()).await {
             log.write(&format!("the engine can no longer be told anything: {e}"));
             return;
         }
+    }
+}
+
+/// Messages about to leave together, the mouse movements that follow one
+/// another added up into one.
+#[derive(Default)]
+struct Batch {
+    /// Written out, in the order they were said.
+    bytes: Vec<u8>,
+    /// The movement that comes after them, which the next one may still
+    /// add to.
+    moved: Option<InputEvent>,
+}
+
+impl Batch {
+    fn add(&mut self, message: ToEngine) {
+        if let ToEngine::Input(
+            event @ (InputEvent::PointerBy { .. } | InputEvent::PointerAt { .. }),
+        ) = message
+        {
+            let both = self.moved.and_then(|before| added_up(before, event));
+            if both.is_none() {
+                self.write_the_movement();
+            }
+            self.moved = Some(both.unwrap_or(event));
+            return;
+        }
+        self.write_the_movement();
+        message.write(&mut self.bytes);
+    }
+
+    /// Whether there is nothing here but one movement of the mouse.
+    fn only_moves(&self) -> bool {
+        self.bytes.is_empty() && self.moved.is_some()
+    }
+
+    fn write_the_movement(&mut self) {
+        if let Some(moved) = self.moved.take() {
+            ToEngine::Input(moved).write(&mut self.bytes);
+        }
+    }
+
+    fn whole(mut self) -> Vec<u8> {
+        self.write_the_movement();
+        self.bytes
+    }
+}
+
+/// Two movements that follow each other as one, or nothing when one
+/// message cannot say both: a distance adds up, a place replaces the
+/// place before it.
+fn added_up(before: InputEvent, after: InputEvent) -> Option<InputEvent> {
+    match (before, after) {
+        (InputEvent::PointerBy { dx, dy }, InputEvent::PointerBy { dx: x, dy: y }) => {
+            Some(InputEvent::PointerBy {
+                dx: dx.checked_add(x)?,
+                dy: dy.checked_add(y)?,
+            })
+        }
+        (InputEvent::PointerAt { .. }, InputEvent::PointerAt { .. }) => Some(after),
+        _ => None,
     }
 }
 
@@ -730,4 +818,117 @@ fn described(wanted: &Wanted) -> String {
         wanted.audio,
         wanted.steady
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zyr_media::input::Button;
+
+    fn batch(events: &[InputEvent]) -> Batch {
+        let mut batch = Batch::default();
+        for event in events {
+            batch.add(ToEngine::Input(*event));
+        }
+        batch
+    }
+
+    fn written(events: &[InputEvent]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for event in events {
+            ToEngine::Input(*event).write(&mut bytes);
+        }
+        bytes
+    }
+
+    fn by(dx: i16, dy: i16) -> InputEvent {
+        InputEvent::PointerBy { dx, dy }
+    }
+
+    const CLICK: InputEvent = InputEvent::Button {
+        button: Button::Left,
+        down: true,
+    };
+
+    #[test]
+    fn movements_that_follow_each_other_are_added_up() {
+        let moves = batch(&[by(3, -1), by(4, 0), by(-2, 5)]);
+        assert!(moves.only_moves());
+        assert_eq!(moves.whole(), written(&[by(5, 4)]));
+        // A place replaces the one before it.
+        let places = [
+            InputEvent::PointerAt { x: 1, y: 2 },
+            InputEvent::PointerAt { x: 30, y: 40 },
+        ];
+        assert_eq!(batch(&places).whole(), written(&places[1..]));
+    }
+
+    #[test]
+    fn a_click_leaves_at_once_between_the_movements_it_came_between() {
+        let batch = batch(&[by(1, 1), by(1, 1), CLICK, by(5, 5), by(5, 5)]);
+        assert!(!batch.only_moves());
+        assert_eq!(batch.whole(), written(&[by(2, 2), CLICK, by(10, 10)]));
+    }
+
+    #[test]
+    fn a_movement_too_long_for_one_message_goes_in_two() {
+        let far = [by(i16::MAX, 0), by(1, 0)];
+        assert_eq!(batch(&far).whole(), written(&far));
+        // And a distance is never added to a place.
+        let both = [InputEvent::PointerAt { x: 1, y: 2 }, by(1, 0)];
+        assert_eq!(batch(&both).whole(), written(&both));
+    }
+
+    /// A mouse at eight thousand reports a second, through a real link:
+    /// the whole distance arrives, in far fewer messages, with the click
+    /// where it was.
+    #[test]
+    fn a_very_fast_mouse_arrives_whole_in_fewer_messages() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let listener = zyr_link::LinkListener::create(zyr_link::testing::in_tests()).unwrap();
+            let name = listener.name().to_string();
+            let (near, far) = tokio::join!(zyr_link::connect(&name), listener.accept());
+            let (_reader, writer) = near.unwrap().split();
+            let (mut reader, _writer) = far.unwrap().split();
+            let (out, pending) = unbounded_channel();
+            let writing = tokio::spawn(write(writer, pending, crate::testing::log("link")));
+            let feeding = tokio::spawn(async move {
+                let start = Instant::now();
+                for report in 0..800u32 {
+                    while start.elapsed() < Duration::from_micros(125) * report {
+                        tokio::task::yield_now().await;
+                    }
+                    if report == 400 {
+                        out.send(ToEngine::Input(CLICK)).unwrap();
+                    }
+                    out.send(ToEngine::Input(by(1, -1))).unwrap();
+                }
+            });
+            let mut control = ControlReader::<ToEngine>::new();
+            let (mut distance, mut messages, mut clicked_at) = (0, 0, None);
+            while distance < 800 {
+                let (_, payload) = reader.next().await.unwrap().unwrap();
+                control.feed(&payload);
+                for message in control.by_ref() {
+                    match message.unwrap() {
+                        ToEngine::Input(InputEvent::PointerBy { dx, dy }) => {
+                            assert_eq!(dy, -dx);
+                            distance += i32::from(dx);
+                            messages += 1;
+                        }
+                        ToEngine::Input(CLICK) => clicked_at = Some(distance),
+                        other => panic!("{other:?}"),
+                    }
+                }
+            }
+            feeding.await.unwrap();
+            writing.await.unwrap();
+            assert_eq!(clicked_at, Some(400));
+            assert!(messages <= 260, "{messages} messages");
+        });
+    }
 }

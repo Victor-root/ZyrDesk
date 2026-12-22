@@ -6,7 +6,9 @@
 //! onto the player's link on the other. At the priority Windows gives a
 //! service, it waited behind whatever kept the processors busy, a game on
 //! the computer being watched first of all, which is exactly when the
-//! picture matters. The host engine has long been put ahead the same way.
+//! picture matters. The host engine has long been put ahead the same way,
+//! and so is the window that plays a session, which draws the picture and
+//! sends the keys and the mouse.
 //!
 //! Windows 11 may also take a program with no window for one whose speed
 //! does not matter: it runs it on its slowest cores at a lower clock, and

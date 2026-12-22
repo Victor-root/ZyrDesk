@@ -245,8 +245,17 @@ unsafe extern "system" fn answer(
         }
         // Asked for and not drawn at once: drawing with nothing made
         // invalid draws nothing, the system lending an empty surface.
+        //
+        // Under a session's picture nothing is ever painted here, so the
+        // movement would never be seen to end and its beat would go on for
+        // the whole session. It stops, and starts again with the painting
+        // the system asks for once the picture is gone.
         ANIMATE => {
-            invalidate();
+            if crate::session::video::shown() {
+                zyr_draw::pulse::stop(window);
+            } else {
+                invalidate();
+            }
             0
         }
         WM_TIMER if holding == WAKE => {

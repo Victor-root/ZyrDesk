@@ -48,6 +48,7 @@ windows = { version = "0.62.2", features = [
     # QueryPerformanceCounter, to place on this clock the refresh the
     # screen showed a picture at.
     "Win32_System_Performance",
+    "Win32_System_Power",
     "Win32_System_Threading",
     # GetClientRect, the size of the window the swap chain is made for.
     "Win32_UI_WindowsAndMessaging",

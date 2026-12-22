@@ -140,6 +140,12 @@ pub fn show(is_open: bool) {
         unsafe {
             ShowWindow(window, if is_open { SW_SHOWNOACTIVATE } else { SW_HIDE });
         }
+        // The pointer goes free with the menu, and back where the session
+        // keeps it without it.
+        if crate::session::video::shown() {
+            crate::session::floating::keep_the_pointer();
+            crate::session::video::the_pointer_changed();
+        }
     });
 }
 

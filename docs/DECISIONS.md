@@ -5147,6 +5147,44 @@ Un VPN entre deux ordinateurs du même bureau répond presque aussi vite que le 
 
 **Ce qui reste.** Pendant une session, l'hôte relance toutes les sept secondes deux petits programmes d'aide (le pointeur et le presse-papiers). Un seul, gardé le temps de la session, ferait moins de bruit ; il demande de revoir comment ils finissent.
 
+## D344. Le clavier et la souris arrivent tels qu'ils sont partis (2026-12-22, pendant MZ)
+
+> Suite de la revue de [D338](#d338-une-image-sort-des-tubes-locaux-dun-seul-coup-2026-12-22-pendant-mz). Tous ces défauts ont été trouvés en lisant le code, aucun n'avait été rapporté.
+
+**Verr. Num et Pause étaient pris l'un pour l'autre.** Windows annonce ces deux touches à une fenêtre avec le même numéro, distinguées par une marque, et le clavier les numérote à l'envers de cette marque. Le numéro voyageait tel que la fenêtre l'avait reçu et était rejoué comme si un clavier l'avait envoyé : Verr. Num ne faisait rien en face, et Pause basculait Verr. Num. Le moteur hôte rejoue désormais Verr. Num par sa place et Pause par son nom, la seule façon que Windows offre. Rien ne change dans ce qui voyage.
+
+**Un bouton de souris pouvait rester enfoncé dans un jeu.** En mode Jeu, la fenêtre n'écoute la souris que lorsque le pointeur est sur l'image. Un bouton appuyé sur l'image et relâché ailleurs (menu ouvert au milieu d'un tir, fenêtre passée devant) n'était donc jamais relâché en face. Son relâchement part maintenant où que soit la main, et lui seul.
+
+**Le menu ouvert dans un jeu.** La main qui va vers le menu ne joue plus : le jeu ne reçoit ni ses mouvements ni ses clics, et le pointeur se voit. Un clic sur l'image referme le menu sans tirer, et le pointeur est repris au centre aussitôt, là où il fallait jusqu'à une seconde pendant laquelle il pouvait sortir de l'image. De même quand la souris passe au jeu par le raccourci.
+
+**Une souris de gaucher** l'est aussi en mode Jeu : la souris y est lue directement, sans le réglage de Windows qui échange les boutons.
+
+**Une souris très rapide.** Certaines envoient huit mille relevés par seconde, et chacun faisait un paquet pour les deux services. Ceux qui se suivent à moins d'une demi-milliseconde sont additionnés. Une souris à mille relevés, la plus courante chez les joueurs, n'attend jamais, et une touche, un bouton ou la molette emporte aussitôt ce qui attendait.
+
+**Vérifié.** Par des essais, dont un où huit cents relevés à cette cadence passent par un vrai lien : la distance arrive entière, le clic à sa place, dans trois fois moins de messages. Ce que Windows fait des deux touches ne se vérifie qu'à la main.
+
+## D345. Une image qui revient est la même session (2026-12-22, pendant MZ)
+
+> Complète [D138](#d138-la-patience-dune-session-est-un-seul-nombre-et-les-moteurs-ne-décident-plus-seuls-2026-09-04-pendant-m6) et les reprises automatiques.
+
+**Le constat.** Quand une session tombe et que son image revient d'elle-même, tout était relu dans les réglages. Ce qui avait été choisi pendant la session et n'est écrit nulle part était perdu : la souris repassait du jeu au bureau sous la main, un son coupé ici reprenait, le bandeau de statistiques et les voyants disparaissaient, un bouton flottant caché revenait.
+
+**Ce qui est fait.** Ces choix restent où la personne les a laissés jusqu'à la fin de la session. Une nouvelle session repart des réglages, comme avant.
+
+**L'ordinateur qui regarde sert la session d'abord.** La fenêtre passe devant les autres programmes le temps d'une session, comme le service et le moteur hôte le font déjà ; le fil qui écoute les touches réservées de Windows passe devant ceux qui dessinent. L'écran ne s'éteint plus et l'ordinateur ne s'endort plus pendant une session : regarder un film en face, ou jouer sans toucher à la souris d'ici, ne disait rien à ce Windows.
+
+**L'accueil ne bat plus sous l'image.** Son animation d'ouverture, cachée par l'image, continuait de réveiller la fenêtre à chaque image de l'écran, toute la session. Elle s'arrête quand l'image la couvre.
+
+**L'écran qui change en plein écran.** Une définition ou une échelle qui change sous une session en plein écran laissait la fenêtre à l'ancienne taille : elle reprend l'écran entier.
+
+## D346. Le son ne prend plus de retard, et un trou ne claque plus (2026-12-22, pendant MZ)
+
+**Le retard qui s'installait.** Le son attend dans une petite réserve de 20 ms. Après un à-coup du réseau, plusieurs tranches arrivent d'un coup et la réserve grossit, jusqu'à 60 ms ; rien ne la ramenait, et le son restait derrière l'image toute la session. Une horloge un peu plus rapide en face faisait pareil lentement, jusqu'au moment où cinq tranches étaient jetées d'un coup, ce qui s'entend. Désormais, une réserve qui n'est jamais redescendue pendant deux secondes perd une tranche, en fondant deux tranches en une : le son revient avec l'image sans que rien ne s'entende. Une route qui tremble et se sert de cette réserve la garde.
+
+**Le claquement.** Une tranche manquante était remplacée par un silence net. Ce n'est pas le silence qu'on entend, c'est la coupure. Le son d'avant s'éteint maintenant sur cinq millisecondes, celui d'après remonte sur deux, et de même quand le son s'arrête ou reprend.
+
+**Ce qui se voit.** Dans la ligne de mesures du lecteur, « melted » compte les tranches fondues. Quelques-unes après un à-coup sont normales ; un flot continu dirait que la route tremble plus que la réserve ne le croit.
+
 ## Décisions ouvertes (défauts proposés, à confirmer avant le jalon concerné)
 
 - O1 (avant M5). Concurrence de sessions : défaut = 1 spectateur entrant actif avec reprise possible (takeover), plusieurs sessions sortantes autorisées.

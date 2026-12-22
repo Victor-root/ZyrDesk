@@ -2,8 +2,9 @@
 //!
 //! Keys go by their scan code, the extended ones with the E0 flag, as a
 //! keyboard plugged into this computer would send them: the layout here
-//! gives them their meaning. The pointer goes to an absolute place over
-//! the desktop spanning every screen, or by a relative move for games.
+//! gives them their meaning. Num Lock and Pause are the two exceptions,
+//! see [`played`]. The pointer goes to an absolute place over the desktop
+//! spanning every screen, or by a relative move for games.
 //!
 //! SendInput reaches only the desktop receiving input, and refuses
 //! without a word when the thread is attached to another: when it does,
@@ -17,7 +18,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
     MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
-    MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
+    MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_PAUSE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{XBUTTON1, XBUTTON2};
 use zyr_media::input::Button;
@@ -80,16 +81,7 @@ fn inputs(what: Injected) -> Vec<INPUT> {
             scancode,
             extended,
             down,
-        } => {
-            let mut flags = KEYEVENTF_SCANCODE;
-            if extended {
-                flags |= KEYEVENTF_EXTENDEDKEY;
-            }
-            if !down {
-                flags |= KEYEVENTF_KEYUP;
-            }
-            vec![key(u16::from(scancode), flags)]
-        }
+        } => vec![key(scancode, extended, down)],
         Injected::PointerTo { x, y } => vec![mouse(
             x,
             y,
@@ -133,13 +125,36 @@ fn inputs(what: Injected) -> Vec<INPUT> {
     }
 }
 
-fn key(scancode: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+/// The place Num Lock and Pause share in what a window is told of a key.
+const NUM_LOCK_OR_PAUSE: u8 = 0x45;
+
+/// How a key is given to SendInput: by its name, or by none when its
+/// place says it all, and with which flags.
+///
+/// A window is told that Num Lock is 0x45 with E0 and Pause 0x45 without,
+/// and that is what travels. A keyboard sends neither: Num Lock is 0x45
+/// alone, and Pause a sequence of three bytes SendInput has no way to
+/// write, so it goes by its name.
+fn played(scancode: u8, extended: bool) -> (VIRTUAL_KEY, KEYBD_EVENT_FLAGS) {
+    match (scancode, extended) {
+        (NUM_LOCK_OR_PAUSE, true) => (VIRTUAL_KEY(0), KEYEVENTF_SCANCODE),
+        (NUM_LOCK_OR_PAUSE, false) => (VK_PAUSE, KEYBD_EVENT_FLAGS(0)),
+        (_, true) => (VIRTUAL_KEY(0), KEYEVENTF_SCANCODE | KEYEVENTF_EXTENDEDKEY),
+        (_, false) => (VIRTUAL_KEY(0), KEYEVENTF_SCANCODE),
+    }
+}
+
+fn key(scancode: u8, extended: bool, down: bool) -> INPUT {
+    let (named, mut flags) = played(scancode, extended);
+    if !down {
+        flags |= KEYEVENTF_KEYUP;
+    }
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
-                wVk: VIRTUAL_KEY(0),
-                wScan: scancode,
+                wVk: named,
+                wScan: u16::from(scancode),
                 dwFlags: flags,
                 time: 0,
                 dwExtraInfo: 0,
@@ -161,5 +176,31 @@ fn mouse(dx: i32, dy: i32, data: u32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
                 dwExtraInfo: 0,
             },
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn num_lock_and_pause_are_not_taken_for_each_other() {
+        // As a window is told of them: Num Lock with E0, Pause without.
+        assert_eq!(played(0x45, true), (VIRTUAL_KEY(0), KEYEVENTF_SCANCODE));
+        assert_eq!(played(0x45, false), (VK_PAUSE, KEYBD_EVENT_FLAGS(0)));
+    }
+
+    #[test]
+    fn every_other_key_goes_by_its_place() {
+        for scancode in (0..=u8::MAX).filter(|code| *code != 0x45) {
+            assert_eq!(
+                played(scancode, false),
+                (VIRTUAL_KEY(0), KEYEVENTF_SCANCODE)
+            );
+            assert_eq!(
+                played(scancode, true),
+                (VIRTUAL_KEY(0), KEYEVENTF_SCANCODE | KEYEVENTF_EXTENDEDKEY)
+            );
+        }
     }
 }

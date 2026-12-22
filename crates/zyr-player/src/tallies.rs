@@ -88,7 +88,7 @@ impl Tallies {
             "frames whole {} (repaired {}), lost {}; pictures decoded {}, shown {}, replaced {}, \
              sent again gave way {}, passed over {}, fallen behind {}, broken {}, undrawn {}, key \
              frames asked {}; datagrams left out on the way to the video thread {}; sound packets \
-             concealed {}, underruns {}, left out on the way {}",
+             concealed {}, melted {}, underruns {}, left out on the way {}",
             gained(a.frames_complete, b.frames_complete),
             gained(a.frames_recovered_by_fec, b.frames_recovered_by_fec),
             gained(a.frames_lost, b.frames_lost),
@@ -103,6 +103,7 @@ impl Tallies {
             gained(p.recovers, q.recovers),
             gained(l.video_crowded, m.video_crowded),
             gained(self.sound.concealed, before.sound.concealed),
+            gained(self.jitter.melted, before.jitter.melted),
             gained(self.jitter.underruns, before.jitter.underruns),
             gained(l.sound_crowded, m.sound_crowded),
         )
@@ -122,7 +123,7 @@ impl fmt::Display for Tallies {
              crowded {}), frames whole {} (repaired {}, parity used {}), lost {}, superseded {}; \
              pictures decoded {}, shown {}, unshown {}, gave way {}, skipped {}, fallen behind {}, \
              broken {}, undrawn {}, key frames asked {}, redrawn {}, renewed {}; sound packets {} \
-             (late {}, duplicate {}, dropped {}, crowded {}, unplayed {}, malformed {}), \
+             (late {}, duplicate {}, dropped {}, melted {}, crowded {}, unplayed {}, malformed {}), \
              decoded {}, concealed {}, broken {}, underruns {}; control unreadable {}; input sent \
              {}, pressed again {}, too early {}",
             a.packets,
@@ -152,6 +153,7 @@ impl fmt::Display for Tallies {
             j.late,
             j.duplicates,
             j.dropped,
+            j.melted,
             l.sound_crowded,
             l.sound_unplayed,
             s.malformed,
@@ -186,13 +188,14 @@ mod tests {
         now.pictures.recovers = 2;
         now.link.video_crowded = 7;
         now.sound.concealed = 5;
+        now.jitter.melted = 2;
         now.jitter.underruns = 1;
         assert_eq!(
             now.gained_since(&before),
             "frames whole 60 (repaired 2), lost 1; pictures decoded 59, shown 55, replaced 3, \
              sent again gave way 1, passed over 4, fallen behind 0, broken 0, undrawn 0, key \
              frames asked 2; datagrams left out on the way to the video thread 7; sound packets \
-             concealed 5, underruns 1, left out on the way 0"
+             concealed 5, melted 2, underruns 1, left out on the way 0"
         );
         // Counters only grow: a reading older than the other tells of
         // nothing gained rather than of a wrap.

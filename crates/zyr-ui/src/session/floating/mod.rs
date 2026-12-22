@@ -458,15 +458,7 @@ pub fn keep_up_with_the_picture(app: &App) {
         return;
     };
     put_the_button_up(app, picture);
-    // The pointer of this computer stays inside the picture as long as
-    // the mouse is a game's, or the picture is the whole screen; see
-    // `picture::Cage`.
-    crate::session::picture::shut_the_pointer_in(crate::session::picture::Cage::for_the(
-        crate::session::video::in_a_game(),
-        crate::shell::main_window::holds_the_screen(),
-        the_menu_is_open(),
-        crate::shell::main_window::in_front(),
-    ));
+    keep_the_pointer();
     // And the shape this pointer takes, which comes from the far
     // computer and is asked for far more often than this watch goes
     // round: it has its own loop, started again here when the previous
@@ -486,12 +478,28 @@ pub fn keep_up_with_the_picture(app: &App) {
     crate::session::transfer::watch(app);
 }
 
+/// Keeps the pointer of this computer where the session wants it: inside
+/// the picture as long as the mouse is a game's or the picture is the
+/// whole screen, see `picture::Cage`.
+///
+/// At every turn of the watch, and at once when what decides it changes:
+/// the menu put away, or the mouse given to a game. A second later, the
+/// pointer would have had the time to leave the picture under a hand
+/// already playing.
+fn keep_the_pointer() {
+    crate::session::picture::shut_the_pointer_in(crate::session::picture::Cage::for_the(
+        crate::session::video::in_a_game(),
+        crate::shell::main_window::holds_the_screen(),
+        the_menu_is_open(),
+        crate::shell::main_window::in_front(),
+    ));
+}
+
 /// Takes a new session's player as the one the button belongs to, and
 /// starts its switches on the sides its settings asked for.
 ///
-/// Every session, and every picture that comes back after a fall: the
-/// switches that live in this window start over with it, as they did
-/// when a player was a program of its own.
+/// A new session only. A picture that comes back after a fall finds them
+/// where the person left them.
 pub fn adopt(app: &App, preferred: &zyr_proto::session::Preferred) {
     // A new session starts with the button on screen, whatever was done
     // with the one before.
@@ -968,6 +976,7 @@ fn change_the_mouse(app: &App) -> Result<(), Fact> {
     let game = !crate::session::video::in_a_game();
     crate::session::video::play_a_game(app, game);
     crate::session::ask_the_player(|settings, _| settings.absolute_mouse = !game);
+    keep_the_pointer();
     note(if game {
         "game mouse: the movement goes to the session, the far computer draws its pointer"
     } else {

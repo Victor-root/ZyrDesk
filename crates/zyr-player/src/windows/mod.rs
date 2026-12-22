@@ -16,6 +16,9 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Media::{TIMERR_NOERROR, timeBeginPeriod, timeEndPeriod};
+use windows::Win32::System::Power::{
+    ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+};
 use windows::Win32::System::Threading::{
     AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW,
 };
@@ -70,6 +73,35 @@ impl Drop for Multimedia {
             // SAFETY: the handle joined on this same thread, left once.
             let _ = unsafe { AvRevertMmThreadCharacteristics(handle) };
         }
+    }
+}
+
+/// This computer and its screen kept awake for as long as this lives,
+/// which is on the thread that made it.
+///
+/// A film watched or a gamepad plugged in over there says nothing to this
+/// Windows: with nobody touching the mouse here, it would turn the screen
+/// off in the middle of the session, or go to sleep.
+struct Awake(());
+
+impl Awake {
+    fn keep(log: &Log) -> Self {
+        // SAFETY: plain flags for this thread, taken back on drop.
+        let before = unsafe {
+            SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED)
+        };
+        if before.0 == 0 {
+            log.write("keeping this screen awake was refused (SetThreadExecutionState)");
+        }
+        Self(())
+    }
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        // SAFETY: as above; alone, this flag lets the screen and the
+        // computer sleep again.
+        unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
     }
 }
 

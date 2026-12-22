@@ -241,7 +241,7 @@ unsafe extern "system" fn answers(
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DefWindowProcW, MINMAXINFO, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, WM_CLOSE,
-        WM_DPICHANGED, WM_GETMINMAXINFO, WM_SETFOCUS, WM_SIZE,
+        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_GETMINMAXINFO, WM_SETFOCUS, WM_SIZE,
     };
 
     match message {
@@ -303,9 +303,15 @@ unsafe extern "system" fn answers(
         // keeps its apparent size, and everything counted in real pixels
         // is counted again.
         WM_DPICHANGED => {
+            // On the whole screen, the place is the screen's: the one the
+            // system proposes is the old one grown or shrunk by the scale.
+            //
             // SAFETY: the system passes a rectangle of its own here,
             // alive for the length of the call.
-            let wanted = unsafe { *(with as *const RECT) };
+            let wanted = holds_the_screen()
+                .then(|| its_screen(window))
+                .flatten()
+                .unwrap_or_else(|| unsafe { *(with as *const RECT) });
             // SAFETY: a window of ours, put where the system wants it.
             unsafe {
                 SetWindowPos(
@@ -321,6 +327,29 @@ unsafe extern "system" fn answers(
             crate::shell::icon::on_the_window();
             if let Some(app) = program() {
                 crate::home::measure_the_screen(&app);
+            }
+            0
+        }
+        // The screen changed size under a window that covers it, a
+        // television turned back on or a resolution chosen elsewhere: it
+        // covers it again. Left at the old size, the picture was cut off
+        // or framed by the desktop until the full screen was left.
+        WM_DISPLAYCHANGE => {
+            if holds_the_screen()
+                && let Some(area) = its_screen(window)
+            {
+                // SAFETY: a window of ours, put over its own screen.
+                unsafe {
+                    SetWindowPos(
+                        window,
+                        std::ptr::null_mut(),
+                        area.left,
+                        area.top,
+                        area.right - area.left,
+                        area.bottom - area.top,
+                        SWP_NOACTIVATE | SWP_NOZORDER,
+                    )
+                };
             }
             0
         }
@@ -750,6 +779,29 @@ pub fn holds_the_screen() -> bool {
     FULL_SCREEN.load(Ordering::Relaxed)
 }
 
+/// The whole of the screen this window is on, in real pixels.
+#[cfg(windows)]
+fn its_screen(
+    window: windows_sys::Win32::Foundation::HWND,
+) -> Option<windows_sys::Win32::Foundation::RECT> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+
+    // SAFETY: a plain block of numbers, filled in below.
+    let mut about: MONITORINFO = unsafe { std::mem::zeroed() };
+    about.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    // SAFETY: a window of ours, and a block of ours with its size written
+    // inside, as the call asks.
+    let read = unsafe {
+        GetMonitorInfoW(
+            MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST),
+            &mut about,
+        )
+    } != 0;
+    read.then_some(about.rcMonitor)
+}
+
 /// Gives it the whole screen, or takes it back.
 ///
 /// Its place and its frame are set aside together and taken back
@@ -757,10 +809,6 @@ pub fn holds_the_screen() -> bool {
 /// bar back is a window no one can grab any more.
 #[cfg(windows)]
 pub fn take_the_screen(whole: bool) {
-    use windows_sys::Win32::Foundation::RECT;
-    use windows_sys::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
-    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, GetWindowPlacement, HWND_TOP, SWP_FRAMECHANGED,
         SWP_NOACTIVATE, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, WINDOWPLACEMENT,
@@ -776,25 +824,19 @@ pub fn take_the_screen(whole: bool) {
     if whole {
         let mut place: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
         place.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
-        let mut about: MONITORINFO = unsafe { std::mem::zeroed() };
-        about.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-        // SAFETY: a window of ours, and two blocks of ours with their
-        // size written inside, as the calls ask.
+        // SAFETY: a window of ours, and a block of ours with its size
+        // written inside, as the call asks.
         let (style, others, read) = unsafe {
             (
                 GetWindowLongPtrW(hwnd, GWL_STYLE),
                 GetWindowLongPtrW(hwnd, GWL_EXSTYLE),
-                GetWindowPlacement(hwnd, &mut place) != 0
-                    && GetMonitorInfoW(
-                        MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
-                        &mut about,
-                    ) != 0,
+                GetWindowPlacement(hwnd, &mut place) != 0,
             )
         };
-        if !read {
+        let Some(area) = its_screen(hwnd).filter(|_| read) else {
             FULL_SCREEN.store(false, Ordering::Relaxed);
             return;
-        }
+        };
         // SAFETY: the system's structure, copied as it is to be given back
         // as it is: this file reads nothing from it.
         let kept: [u8; PLACE] = unsafe { std::mem::transmute(place) };
@@ -824,7 +866,6 @@ pub fn take_the_screen(whole: bool) {
         let without_border = others
             & !((WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE)
                 as isize);
-        let area: RECT = about.rcMonitor;
         // SAFETY: a window of ours, given its frame and its place,
         // with a request for the frame to be counted again.
         unsafe {
