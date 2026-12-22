@@ -8,8 +8,8 @@ use std::io;
 
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteValueW,
-    RegGetValueW, RegOpenKeyExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegSetValueExW,
 };
 
 /// Where Windows looks for what to start with a session.
@@ -22,10 +22,23 @@ const WHERE: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 pub fn start_at_sign_in(entry: &str, command: Option<&str>) -> io::Result<()> {
     let path = zyr_win32::wide(WHERE);
     let mut key: HKEY = std::ptr::null_mut();
+    // Made when it is not there: an account where nothing ever started
+    // with Windows does not have it yet.
     // SAFETY: a path of ours, and a key of ours to receive, closed on
     // every way out below.
-    let opened =
-        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_SET_VALUE, &mut key) };
+    let opened = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            path.as_ptr(),
+            0,
+            std::ptr::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            std::ptr::null(),
+            &mut key,
+            std::ptr::null_mut(),
+        )
+    };
     if opened != ERROR_SUCCESS {
         return Err(io::Error::other(format!(
             "the registry refused to open ({opened})"

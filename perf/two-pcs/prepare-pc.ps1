@@ -50,10 +50,10 @@ $own = Join-Path $env:USERPROFILE '.ssh'
 New-Item -ItemType Directory -Path $own -Force | Out-Null
 Set-Content -Path (Join-Path $own 'authorized_keys') -Value $allowed -Encoding ascii
 $configuration = Join-Path $ssh 'sshd_config'
-$written = @(Get-Content $configuration)
-if ($written[0] -ne 'PasswordAuthentication no') {
-    Set-Content -Path $configuration -Value (@('PasswordAuthentication no') + $written) -Encoding ascii
-}
+# Both ways a password can be asked for. First in the file, where they win.
+$keyOnly = 'PasswordAuthentication no', 'KbdInteractiveAuthentication no'
+$others = @(Get-Content $configuration | Where-Object { $_ -notin $keyOnly })
+Set-Content -Path $configuration -Value ($keyOnly + $others) -Encoding ascii
 Set-Value 'HKLM:\SOFTWARE\OpenSSH' 'DefaultShell' `
     "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" 'String'
 Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue | Disable-NetFirewallRule

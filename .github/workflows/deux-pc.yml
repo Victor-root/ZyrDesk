@@ -41,7 +41,8 @@ jobs:
           if ($said -ne 'powershell') { throw "through the key: $said" }
           $ways = cmd /c "ssh -v $common -o PubkeyAuthentication=no $env:USERNAME@$env:HERE exit 2>&1"
           if ($LASTEXITCODE -eq 0) { throw 'let in without the key' }
-          if ($ways -match 'can continue: .*password') { throw 'a password is still accepted' }
+          $offered = @($ways | Select-String 'can continue: (.*)$' | ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() })
+          if (-not $offered -or ($offered | Where-Object { $_ -ne 'publickey' })) { throw "ways in: $offered" }
           # The key is good from the container's address and no other.
           & ssh @common -i "$env:RUNNER_TEMP\key" "$env:USERNAME@127.0.0.1" 'exit'
           if ($LASTEXITCODE -eq 0) { throw 'let in from another address' }
